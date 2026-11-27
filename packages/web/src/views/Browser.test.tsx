@@ -161,6 +161,8 @@ describe('your Chrome: Add to Chrome, the code, Pair again', () => {
     expect(screen.getByText('Enter the code · Open the buddi icon in Chrome; type its code here')).toBeInTheDocument();
     const input = screen.getByRole('textbox', { name: 'Pairing code' });
     expect(screen.getByRole('button', { name: 'Pair' })).toBeDisabled();
+    // Nothing paired and no checkout: the ⋯ has nothing to offer, so it is not there.
+    expect(screen.queryByRole('button', { name: /^More for / })).not.toBeInTheDocument();
     fireEvent.change(input, { target: { value: '482913' } });
     fireEvent.click(screen.getByRole('button', { name: 'Pair' }));
     await waitFor(() => expect(api.pairExtension).toHaveBeenCalledWith('482913'));

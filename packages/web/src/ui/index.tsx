@@ -855,8 +855,10 @@ export function ActionMenu({
   sheet?: { title: ReactNode; sub?: ReactNode };
   /** Each item's hint as a second quiet line under it, rather than on its right (the News kit's ways out). */
   stacked?: boolean;
-}): JSX.Element {
+}): JSX.Element | null {
   const phone = useMediaQuery(PHONE_MENU_QUERY);
+  // Nothing to choose: no button, rather than a ⋯ that opens an empty menu.
+  if (!trigger && note == null && !items.some((item) => typeof item === 'object' && item !== null && !('heading' in item))) return null;
   if (sheet && phone && !trigger) return <ActionSheet label={label} items={items} title={sheet.title} sub={sheet.sub} />;
   return <ActionPopover label={label} items={items} note={note} trigger={trigger} stacked={stacked} />;
 }

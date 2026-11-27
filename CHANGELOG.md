@@ -4,6 +4,10 @@ What changes in buddi from one release to the next, newest first.
 
 ## Unreleased
 
+### Fixed
+
+- A ⋯ menu with nothing to offer is no longer shown: Settings → Browser & apps showed one beside Your browser before any pairing that opened empty.
+
 ## 0.1.0-pre.56 — 2026-11-08
 
 ### Fixed
