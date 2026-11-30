@@ -162,7 +162,7 @@ suite('named provider accounts', () => {
     await vi.waitFor(async () => expect(await windows(a.id)).toEqual({ 'claude-sonnet-5': 1_000_000, 'claude-haiku-4-5': 200_000 }));
     // One list, without the capability sweep: the disabled account and the OpenAI one are not asked.
     expect(f.listModels).toHaveBeenCalledTimes(1);
-    expect((f.listModels.mock.calls[0] as unknown[] | undefined)?.[2]).toEqual({ capabilities: false });
+    expect((f.listModels.mock.calls[0] as unknown[] | undefined)?.[2]).toEqual({ capabilities: false, capabilitiesFor: ['claude-sonnet-5'] });
     await vi.waitFor(() => expect(f.service.view().accounts.find(x => x.id === a.id)).toMatchObject({ detectedContextWindowTokens: 1_000_000, detectedContextWindowSource: 'provider' }));
     // From now on a new key fetches its account's windows at once.
     f.listModels.mockResolvedValue({ models: [{ id: 'claude-sonnet-5', name: 'S', isDefault: false, contextWindow: 900_000 }], truncated: false } as never);
@@ -515,6 +515,47 @@ suite('named provider accounts', () => {
     await f.service.remove(a.id, 2);
     await f.service.initialize();
     expect(f.service.view().accounts.find(row => row.id === a.id)).toBeUndefined();
+  });
+  it('remembers which models take images, from the host and from a refusal, and sends a blind one none', async () => {
+    const f = fixture(); await f.service.initialize();
+    let refuse = true;
+    const server = createServer(async (req, res) => {
+      const chunks = []; for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const hasImage = JSON.stringify(body.messages).includes('image_url');
+      res.setHeader('content-type', 'application/json');
+      if (hasImage && refuse) { res.statusCode = 400; res.end(JSON.stringify({ error: { message: 'this model does not support image input', type: 'invalid_request_error' } })); return; }
+      res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: 'stop', message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    });
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const a = await f.service.save({ label: 'Local', kind: 'openai-compatible', auth: 'none', baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'text-only', enabled: true });
+      await f.service.assign('ledger', { accountId: a.id, model: 'text-only' });
+      const kept = async () => (await pool.query('select model_vision as m from core.provider_accounts where id=$1', [a.id])).rows[0].m;
+      // Nothing learned: the row stands.
+      expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'text-only' } as never).capabilities?.multimodalImage).toBe(true);
+      // The host says (Ollama's capability list, through the picker's sweep).
+      f.listModels.mockResolvedValueOnce({ models: [{ id: 'text-only', name: 'T', isDefault: true, vision: false }, { id: 'eyes', name: 'E', isDefault: false, vision: true }], truncated: false } as never);
+      await f.service.models(a.id, true);
+      await vi.waitFor(async () => expect(await kept()).toEqual({ 'text-only': 'blind', eyes: 'sees' }));
+      expect(f.service.modelVision(a.id, 'text-only')).toBe('blind');
+      expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'text-only' } as never).capabilities?.multimodalImage).toBe(false);
+      expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'eyes' } as never).capabilities?.multimodalImage).toBe(true);
+      // A model the host calls seeing that turns an image down is remembered as refusing.
+      const image = { role: 'user' as const, content: [{ type: 'image' as const, mime: 'image/png', data: 'iVBORw0K' }] };
+      await expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'eyes' } as never).complete({ system: 's', messages: [image], tools: [] })).rejects.toMatchObject({ reason: 'images-unsupported' });
+      expect(await kept()).toMatchObject({ eyes: 'refused' });
+      expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'eyes' } as never).capabilities?.multimodalImage).toBe(false);
+      // The host's word does not undo a refusal.
+      f.listModels.mockResolvedValueOnce({ models: [{ id: 'eyes', name: 'E', isDefault: false, vision: true }], truncated: false } as never);
+      await f.service.models(a.id, true);
+      expect(await kept()).toMatchObject({ eyes: 'refused' });
+      // A new endpoint forgets everything learned from the old one.
+      refuse = false;
+      await f.service.save({ label: 'Local', kind: 'openai-compatible', auth: 'none', baseUrl: `http://localhost:${port}/v1`, defaultModel: 'text-only', enabled: true, id: a.id, revision: (await pool.query('select revision from core.provider_accounts where id=$1', [a.id])).rows[0].revision });
+      expect(await kept()).toEqual({});
+    } finally { await new Promise<void>((r, reject) => server.close(e => e ? reject(e) : r())); }
   });
   it('sends a tool-calling turn through the explicitly assigned compatible endpoint', async () => {
     const f = fixture(); await f.service.initialize();

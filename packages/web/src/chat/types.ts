@@ -89,7 +89,11 @@ export type ChatBlock =
       /** A document tool's call that saved no file — the agent checking its own work: no tab, the row is all. */
       rowOnly?: true;
     }
-  | { type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null }
+  | {
+      type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null;
+      /** The model could not see this image and was sent the text a reader found in it: the reader's engine. */
+      readAs?: string;
+    }
   | { type: 'thinking'; text: string }
   /** A gated action the owner decided, come back into the thread as its result. */
   | { type: 'approval_result'; actionId: string; name: string; state: string; output: unknown };

@@ -26,6 +26,7 @@
  * `TelegramSurface.enqueue` chains them per chat: the second message waits, it
  * does not interleave.
  */
+import { readImage } from '../vision.js';
 import { addUsage, usageView, type UsageView } from './usage-view.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -415,7 +416,11 @@ export type ChatBlock =
       rowOnly?: true;
     }
   /** A file in a message: the version it carries, and the file that is a version of (when the row is still there). */
-  | { type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null }
+  | {
+      type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null;
+      /** The model could not see this image and was sent the text a reader found in it: the reader's engine. */
+      readAs?: string;
+    }
   | { type: 'thinking'; text: string }
   /**
    * A gated action, decided and come back. The turn that carries it is a user
@@ -665,6 +670,7 @@ export async function readChatTranscript(
       ...(feedback.has(m.id) ? { feedback: feedback.get(m.id)! } : {}),
     }))];
   if (producesFiles) await withFiles(pool, shown, producesFiles);
+  await withReadAsText(pool, conversationId, shown);
 
   return {
     lifetime: {
@@ -705,6 +711,29 @@ export async function readChatTranscript(
     ...(await runsOf(pool, conversationId)),
     ...(under.approvals.length > 0 ? { delegatedApprovals: under.approvals } : {}),
   };
+}
+
+/**
+ * Mark the images a model that cannot see was sent as text instead
+ * (`run.read-as-text`, written by the loop with the artifact ids). The mark is
+ * the conversation's: an image read once is marked wherever it shows.
+ */
+async function withReadAsText(pool: Pool, conversationId: string, shown: Array<{ blocks: ChatBlock[] }>): Promise<void> {
+  const { rows } = await pool.query(
+    `select payload from core.events where conversation_id = $1::uuid and kind = 'run.read-as-text' order by id`,
+    [conversationId],
+  ).catch(() => ({ rows: [] as Array<{ payload: unknown }> }));
+  if (rows.length === 0) return;
+  const engines = new Map<string, string>();
+  for (const { payload } of rows) {
+    const p = (payload ?? {}) as { artifactIds?: unknown; engine?: unknown };
+    const engine = typeof p.engine === 'string' && p.engine.trim() !== '' ? p.engine : 'a reader';
+    for (const id of Array.isArray(p.artifactIds) ? p.artifactIds : []) if (typeof id === 'string') engines.set(id, engine);
+  }
+  for (const message of shown) {
+    message.blocks = message.blocks.map((block) =>
+      block.type === 'attachment' && engines.has(block.artifactId) ? { ...block, readAs: engines.get(block.artifactId)! } : block);
+  }
 }
 
 /** The canvas's file-opening tool: what it names is opened, not made. */
@@ -2506,7 +2535,7 @@ export class WebChat {
       ...(room && deps.groupMemoryPreamble
         ? { memoryPreamble: () => deps.groupMemoryPreamble!(room.context.id) }
         : deps.memoryPreamble ? { memoryPreamble: deps.memoryPreamble } : {}),
-      ...(deps.artifacts ? { loadArtifact: (id: string) => deps.artifacts!.load(id) } : {}),
+      ...(deps.artifacts ? { loadArtifact: (id: string) => deps.artifacts!.load(id), readImage } : {}),
       // Awaited: the runtime waits for this row before it writes anything
       // else, so "the assistant appended a message" is always ordered before
       // the `run.finished` of the turn that wrote it. Fired and forgotten, the

@@ -324,6 +324,7 @@ export function MessageList({
                       mime={block.mime}
                       sizeBytes={block.sizeBytes}
                       thumbnail={isPreviewable(block.mime) ? previewUrl(block.artifactId) : null}
+                      {...(block.readAs ? { note: 'read as text', noteTitle: `This agent's model can't see images; it was sent the text ${block.readAs} found in this one.` } : {})}
                       {...(onOpenFile ? { onOpen: () => onOpenFile(block) } : {})}
                     />
                     )}

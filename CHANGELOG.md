@@ -4,6 +4,10 @@ What changes in buddi from one release to the next, newest first.
 
 ## Unreleased
 
+### Added
+
+- An agent whose model cannot see images now reads the text in an image you send it, when a reader plugin is installed (host API 1.36, `uses: ['vision']`): the model is sent the text found in the picture, marked as file content, and the web chat marks the image "read as text". buddi remembers per account and model whether it takes images, from Ollama's capability list (which says so for the models agents use, without opening the picker) and from a model that turned an image down, so such a model is sent no image after that. Without a reader everything is as before. `onnx.state()` also says where the engine's library is once it is ready.
+
 ### Fixed
 
 - A ⋯ menu with nothing to offer is no longer shown: Settings → Browser & apps showed one beside Your browser before any pairing that opened empty.

@@ -1,0 +1,54 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { CoreVisionReader } from '@buddi/core';
+import { createImageReader } from './vision.js';
+
+const image = { artifactId: 'a1', mime: 'image/png', filename: 'r.png', data: Buffer.from('png bytes').toString('base64') };
+const who = { conversationId: 'c1', agentId: 'finance' };
+
+function reader(read: CoreVisionReader['read'], revision = 'r1'): CoreVisionReader {
+  return { kind: 'vision-test.ocr', plugin: 'vision-test', engine: 'TestOCR', revision, read };
+}
+
+describe('the gateway image reader', () => {
+  it('answers null at once when no reader is registered', async () => {
+    const read = createImageReader({ reader: () => undefined });
+    await expect(read(image, who)).resolves.toBeNull();
+  });
+
+  it('reads once per image, engine and revision, and hands the reader the bytes and who asked', async () => {
+    const fn = vi.fn(async () => ({ text: 'TOTAL 13.30' }));
+    let current = reader(fn);
+    const read = createImageReader({ reader: () => current });
+    await expect(read(image, who)).resolves.toEqual({ text: 'TOTAL 13.30', engine: 'TestOCR' });
+    await expect(read({ ...image, artifactId: 'same-bytes-other-id' }, who)).resolves.toEqual({ text: 'TOTAL 13.30', engine: 'TestOCR' });
+    expect(fn).toHaveBeenCalledTimes(1);
+    const [bytes, facts] = fn.mock.calls[0] as unknown as [{ bytes: Uint8Array; mime: string; filename: string }, unknown];
+    expect(Buffer.from(bytes.bytes).toString()).toBe('png bytes');
+    expect(bytes).toMatchObject({ mime: 'image/png', filename: 'r.png' });
+    expect(facts).toEqual(who);
+    // A new revision reads again.
+    current = reader(fn, 'r2');
+    await read(image, who);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('never keeps a failure, a refusal, a pending card or a time-out', async () => {
+    const answers: Array<() => Promise<any>> = [
+      async () => { throw new Error('boom'); },
+      async () => ({ refused: 'not a format I take' }),
+      async () => ({ pending: 'waiting for the owner' }),
+      () => new Promise(() => {}),
+      async () => ({ text: 'finally' }),
+    ];
+    const fn = vi.fn(() => answers.shift()!());
+    const read = createImageReader({ reader: () => reader(fn), timeoutMs: 20, log: () => {} });
+    await expect(read(image, who)).resolves.toBeNull();
+    await expect(read(image, who)).resolves.toBeNull();
+    await expect(read(image, who)).resolves.toEqual({ pending: 'waiting for the owner', engine: 'TestOCR' });
+    await expect(read(image, who)).resolves.toBeNull();
+    expect(read.cacheSize()).toBe(0);
+    await expect(read(image, who)).resolves.toEqual({ text: 'finally', engine: 'TestOCR' });
+    expect(fn).toHaveBeenCalledTimes(5);
+    expect(read.cacheSize()).toBe(1);
+  });
+});

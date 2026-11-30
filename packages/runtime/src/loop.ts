@@ -37,10 +37,12 @@ import {
   assertAttachmentCount,
   hydrateContent,
   hydrateMessages,
+  readRefusedImages,
   toArtifactRefBlocks,
   type AttachmentRef,
   type LoadArtifact,
 } from './attachments.js';
+import { ImageReads, type ReadImage } from './vision.js';
 
 /**
  * The narrow slice of `pg.Pool` the loop needs. Depending on this instead of
@@ -98,6 +100,14 @@ export interface RunAgentOptions {
    * resolve becomes a visible placeholder, never a silent omission.
    */
   loadArtifact?: LoadArtifact;
+  /**
+   * How an image the owner attached becomes text for a model that cannot see
+   * (`vision.ts`). Injected beside `loadArtifact`: the gateway answers from a
+   * plugin's reader, its cache and its time limit. Used only when the
+   * provider's row says the model takes no images, or once it turned them
+   * down; absent, everything is as it was.
+   */
+  readImage?: ReadImage;
   /**
    * "The assistant said something." Awaited, because a surface that answers it
    * by writing to the event log has to have that write *land* before the run
@@ -1011,8 +1021,11 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
   const history = compactObservations(
     opts.transcript ? await opts.transcript.load() : await loadMessages(pool, conversationId),
   );
+  // Images become text for a model that cannot see, when a reader is wired.
+  const reads = opts.readImage ? new ImageReads(opts.readImage, { conversationId, agentId: agent.id }) : undefined;
+  const blindReads = capabilities.multimodalImage ? undefined : reads;
   // Stored history carries artifact_ref blocks; the provider needs the bytes.
-  const replayed = await hydrateMessages(history, opts.loadArtifact);
+  const replayed = await hydrateMessages(history, opts.loadArtifact, blindReads ? { reads: blindReads } : {});
 
   // Files sent with no words: the turn is the files alone. Providers refuse an
   // empty text block, and each file already carries its own note to the model.
@@ -1022,6 +1035,7 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
   ];
   const sentUserBlocks = await hydrateContent(userBlocks, opts.loadArtifact, {
     enforceCaps: true,
+    ...(blindReads ? { reads: blindReads } : {}),
   });
   // What is persisted is the reference, never the base64.
   // The library learns of the use in the same statement that writes the
@@ -1064,6 +1078,18 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
    * tools' text observations carry on alone.
    */
   let imagesRefused = false;
+  /** Says which of the owner's images went as text, once each: the surfaces mark those messages. */
+  const reportReads = async (): Promise<void> => {
+    const ids = reads?.takeUnreported() ?? [];
+    if (ids.length === 0) return;
+    await appendEvent(
+      pool,
+      'run.read-as-text',
+      { artifactIds: ids, engine: reads!.engine ?? null, model: snapshot.model, ...(opts.runId ? { runId: opts.runId } : {}) },
+      conversationId,
+    );
+  };
+  await reportReads();
   /*
    * A decided call coming back with a picture — a colleague's image, after
    * the owner approved the tool that made it — is shown with the result, the
@@ -1206,8 +1232,14 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
       // the pictures become a line of text and the turn is sent once more.
       // Not an error for the owner; one event records it.
       const refused = err instanceof ProviderError && err.reason === 'images-unsupported';
-      if (!refused || imagesRefused || !dropImages(messages, ephemeralImages, pictures)) throw err;
+      if (!refused || imagesRefused) throw err;
+      // The owner's images go as the text a reader finds in them, when one is
+      // wired; whatever is left (tool pictures, an image no reader took)
+      // becomes the usual line.
+      const read = reads ? await readRefusedImages(messages, reads) : 0;
+      if (!dropImages(messages, ephemeralImages, pictures) && read === 0) throw err;
       imagesRefused = true;
+      await reportReads();
       await appendEvent(
         pool,
         'run.images-refused',
@@ -1578,7 +1610,10 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
     // a run must not die between two tool calls over one; an oversize one
     // goes as a placeholder, the way a replayed one does.
     const leasedRefs = toArtifactRefBlocks(leased.flatMap((item) => item.attachments ?? []));
-    const sentRefs = leasedRefs.length === 0 ? [] : degradeContent(await hydrateContent(leasedRefs, opts.loadArtifact), capabilities);
+    // A model that cannot see, or has turned images down this run, reads them as text.
+    const leasedReads = !capabilities.multimodalImage || imagesRefused ? reads : undefined;
+    const sentRefs = leasedRefs.length === 0 ? [] : degradeContent(await hydrateContent(leasedRefs, opts.loadArtifact, leasedReads ? { reads: leasedReads } : {}), capabilities);
+    await reportReads();
     const spokenBlocks: ContentBlock[] = [
       ...(said.length === 0 ? [] : [{ type: 'text' as const, text: interjectionText(said) }]),
       ...sentRefs,

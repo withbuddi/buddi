@@ -31,6 +31,14 @@ describe('files in the thread', () => {
     expect(screen.getByText("What's this")).toBeDefined();
   });
 
+  it('marks an image a model that cannot see was sent as text, and no other', () => {
+    const read: ChatMessage = { ...sent, blocks: sent.blocks.map((b) => (b.type === 'attachment' && b.artifactId === 'a-img' ? { ...b, readAs: 'OCRia-nano-1' } : b)) };
+    render(<Tooltip.Provider><MessageList messages={[read]} live={[]} now={0} onOpen={() => {}} emptyHint="" /></Tooltip.Provider>);
+    const mark = screen.getByText('Image · 2.7 MB · read as text');
+    expect(mark.getAttribute('title')).toContain('it was sent the text OCRia-nano-1 found in this one');
+    expect(screen.getByText('Spreadsheet · 900 B').getAttribute('title')).toBeNull();
+  });
+
   it('opens a clicked file through the page, which puts it on the canvas', () => {
     const onOpenFile = vi.fn();
     render(<Tooltip.Provider><MessageList messages={[sent]} live={[]} now={0} onOpen={() => {}} onOpenFile={onOpenFile} emptyHint="" /></Tooltip.Provider>);

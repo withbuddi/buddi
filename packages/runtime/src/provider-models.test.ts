@@ -67,17 +67,22 @@ it('tags what an Ollama host says can think, and leaves other hosts untagged', a
     if (url.endsWith('/api/version')) return new Response(JSON.stringify({ version: '0.12.0' }), { status: 200 });
     if (url.endsWith('/api/show')) {
       const { model } = JSON.parse(init.body);
-      return new Response(JSON.stringify({ capabilities: model === 'gemma4:12b' ? ['completion', 'thinking'] : ['completion'] }), { status: 200 });
+      return new Response(JSON.stringify({ capabilities: model === 'gemma4:12b' ? ['completion', 'thinking', 'vision'] : ['completion'] }), { status: 200 });
     }
     return new Response('{}', { status: 404 });
   }) as any;
   const local = { kind: 'openai', compatible: true, secret: '', baseUrl: 'http://localhost:11434/v1', model: 'x', credentialKind: 'api-key' } as any;
   const result = await listProviderModels(local, transport);
   expect(result.models).toEqual([
-    { id: 'gemma4:12b', name: 'gemma4:12b', isDefault: false, thinks: true },
-    { id: 'smollm:135m', name: 'smollm:135m', isDefault: false, thinks: false },
+    { id: 'gemma4:12b', name: 'gemma4:12b', isDefault: false, thinks: true, vision: true },
+    { id: 'smollm:135m', name: 'smollm:135m', isDefault: false, thinks: false, vision: false },
   ]);
   expect(calls.filter((u) => u.endsWith('/api/show'))).toHaveLength(2);
+  // The background refresh asks only about the models agents use.
+  calls.length = 0;
+  const used = await listProviderModels(local, transport, { capabilities: false, capabilitiesFor: ['smollm:135m'] });
+  expect(used.models.map((m) => m.vision)).toEqual([undefined, false]);
+  expect(calls.filter((u) => u.endsWith('/api/show'))).toHaveLength(1);
   // A window refresh lists without the sweep: one request, no /api/show.
   calls.length = 0;
   const bare = await listProviderModels(local, transport, { capabilities: false });

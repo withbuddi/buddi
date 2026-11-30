@@ -17,6 +17,19 @@
  * silently drop. Too big is an error the owner can see and act on.
  */
 import { ATTACHMENT_UNAVAILABLE, type ContentBlock } from './anthropic.js';
+import type { ImageReads, ImageToRead } from './vision.js';
+
+/**
+ * The owner's image each sent image block was hydrated from, so a model
+ * that turns images down mid-run can be given them as text instead
+ * (`readRefusedImages`). Weak: it holds nothing past the request.
+ */
+const hydratedFrom = new WeakMap<ContentBlock, ImageToRead>();
+
+/** The attachment an image block was hydrated from, when it was one. */
+export function hydratedImageOf(block: ContentBlock): ImageToRead | undefined {
+  return hydratedFrom.get(block);
+}
 
 /** Bytes for one artifact, as the loop's injected loader returns them. */
 export interface LoadedArtifact {
@@ -133,10 +146,11 @@ async function hydrateRef(
   load: LoadArtifact | undefined,
   enforceCaps: boolean,
   budget: { total: number },
+  reads: ImageReads | undefined,
 ): Promise<ContentBlock[]> {
   const note: ContentBlock = { type: 'text', text: attachmentNote(ref) };
   if (!isSendableInline(ref)) return [note];
-  const media = await hydrateBytes(ref, load, enforceCaps, budget);
+  const media = await hydrateBytes(ref, load, enforceCaps, budget, reads);
   return [note, media];
 }
 
@@ -145,6 +159,7 @@ async function hydrateBytes(
   load: LoadArtifact | undefined,
   enforceCaps: boolean,
   budget: { total: number },
+  reads: ImageReads | undefined,
 ): Promise<ContentBlock> {
   if (!load) return placeholder(ref, 'no artifact loader is configured for this run');
 
@@ -175,7 +190,15 @@ async function hydrateBytes(
   }
 
   if (ref.kind === 'image') {
-    return { type: 'image', mime: loaded.mime || ref.mime, data: loaded.data };
+    const image: ImageToRead = { artifactId: ref.artifactId, mime: loaded.mime || ref.mime, filename: ref.filename ?? null, data: loaded.data };
+    // A model that cannot see gets the text a reader found, when there is
+    // one; without one (or when it failed) the image goes on, and the
+    // capability matrix turns it into today's note.
+    const read = reads ? await reads.blockFor(image) : null;
+    if (read) return read;
+    const block: ContentBlock = { type: 'image', mime: image.mime, data: loaded.data };
+    hydratedFrom.set(block, image);
+    return block;
   }
   return { type: 'document', mime: 'application/pdf', data: loaded.data };
 }
@@ -194,7 +217,11 @@ function mib(bytes: number): string {
 export async function hydrateContent(
   content: readonly ContentBlock[],
   load: LoadArtifact | undefined,
-  opts: { enforceCaps?: boolean } = {},
+  opts: {
+    enforceCaps?: boolean;
+    /** Set when the model cannot see: images are read as text (`vision.ts`). */
+    reads?: ImageReads;
+  } = {},
 ): Promise<ContentBlock[]> {
   if (!content.some((b) => b.type === 'artifact_ref')) return [...content];
   const budget = { total: 0 };
@@ -204,7 +231,7 @@ export async function hydrateContent(
       out.push(block);
       continue;
     }
-    out.push(...(await hydrateRef(block, load, opts.enforceCaps === true, budget)));
+    out.push(...(await hydrateRef(block, load, opts.enforceCaps === true, budget, opts.reads)));
   }
   return out;
 }
@@ -213,10 +240,32 @@ export async function hydrateContent(
 export async function hydrateMessages<M extends { role: any; content: ContentBlock[] }>(
   messages: readonly M[],
   load: LoadArtifact | undefined,
+  opts: { reads?: ImageReads } = {},
 ): Promise<M[]> {
   const out: M[] = [];
   for (const message of messages) {
-    out.push({ ...message, content: await hydrateContent(message.content, load) });
+    out.push({ ...message, content: await hydrateContent(message.content, load, opts.reads ? { reads: opts.reads } : {}) });
   }
   return out;
+}
+
+/**
+ * A model that turned images down, mid-run: every image the owner attached
+ * becomes the text a reader finds in it, in place. Tool pictures are left
+ * for `dropImages`. Answers how many were replaced.
+ */
+export async function readRefusedImages(messages: Array<{ content: ContentBlock[] }>, reads: ImageReads): Promise<number> {
+  let replaced = 0;
+  for (const message of messages) {
+    if (!message.content.some((b) => hydratedFrom.has(b))) continue;
+    const next: ContentBlock[] = [];
+    for (const block of message.content) {
+      const image = hydratedFrom.get(block);
+      const read = image ? await reads.blockFor(image) : null;
+      if (read) replaced++;
+      next.push(read ?? block);
+    }
+    message.content = next;
+  }
+  return replaced;
 }

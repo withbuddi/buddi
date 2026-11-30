@@ -27,6 +27,7 @@ import { configurePluginHost, createPluginHost, hostBindingOf, resetPluginHost }
 import type { BuddiHost } from './types.js';
 import { BlockedError } from '../plugin/url.js';
 import { clearChannels, deliverTo, listChannels } from '../notifications/channels.js';
+import { activeVisionReader, clearVisionReaders } from '../vision/readers.js';
 import type { RegisterHost } from './types.js';
 import { setOwnerProfile } from '../onboarding/store.js';
 import { countOpenAsks } from '../notifications/needs.js';
@@ -101,7 +102,7 @@ suite('ctx.buddi', () => {
     const registry = new ToolRegistry();
     registry.register(plugin('weather'));
     const host = await hostOf(registry, 'weather.host');
-    expect(host.version).toBe('1.35');
+    expect(host.version).toBe('1.36');
     expect(host.plugin).toBe('weather');
     for (const area of ['owner', 'clock', 'db', 'dir', 'approvals', 'pages'] as const) {
       expect(host[area], area).toBeDefined();
@@ -188,6 +189,44 @@ suite('ctx.buddi', () => {
       expect((await listChannels()).map((c) => c.kind)).not.toContain('pager.beep');
     } finally {
       clearChannels();
+    }
+  });
+
+  it('lets a plugin that declared vision register a reader, in its own namespace, called with a host bound to who asked', async () => {
+    clearVisionReaders();
+    try {
+      const registry = new ToolRegistry();
+      let handed: { image: unknown; conversationId?: string; agentId?: string; plugin: string } | undefined;
+      registry.register(plugin('ocr', {
+        uses: ['vision'],
+        register(host) {
+          expect(() => host.vision!.register({ kind: 'other.read', engine: 'E', revision: '1', read: async () => ({ text: '' }) })).toThrow(/own namespace/);
+          expect(() => host.vision!.register({ kind: 'ocr.read', engine: '', revision: '1', read: async () => ({ text: '' }) })).toThrow(/engine and a revision/);
+          host.vision!.register({
+            kind: 'ocr.read', engine: 'TestOCR', revision: 'rev-1',
+            async read(image, buddi) {
+              const facts = buddi as unknown as { plugin: string };
+              handed = { image, plugin: facts.plugin };
+              return { text: '# Receipt' };
+            },
+          });
+        },
+      }));
+      const reader = activeVisionReader()!;
+      expect(reader).toMatchObject({ kind: 'ocr.read', plugin: 'ocr', engine: 'TestOCR', revision: 'rev-1' });
+      configurePluginHost({ db: pool });
+      const bytes = new Uint8Array([1, 2, 3]);
+      expect(await reader.read({ bytes, mime: 'image/png', filename: 'r.png' }, { conversationId: undefined, agentId: 'finance' })).toEqual({ text: '# Receipt' });
+      expect(handed).toEqual({ image: { bytes, mime: 'image/png', filename: 'r.png' }, plugin: 'ocr' });
+      // Undeclared: no area.
+      let undeclared: RegisterHost | undefined;
+      registry.register(plugin('blind', { register(host) { undeclared = host; } }));
+      expect(undeclared?.vision).toBeUndefined();
+      // Disabled while buddi runs: its reader goes with it.
+      registry.unregister('ocr');
+      expect(activeVisionReader()).toBeUndefined();
+    } finally {
+      clearVisionReaders();
     }
   });
 

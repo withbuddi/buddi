@@ -18,6 +18,7 @@
  * The CLI is its own process. Nothing here runs inside `buddi serve`, so a
  * change to this file needs no service restart.
  */
+import { readImage } from './vision.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -590,6 +591,7 @@ async function ask(
       runId,
       ...turn,
       loadArtifact: (id: string) => store.load(id),
+      readImage,
       surface: CLI_SURFACE,
       memoryPreamble: deps.memoryPreamble,
       onToolCall: (name, input) => {

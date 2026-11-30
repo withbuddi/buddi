@@ -137,6 +137,8 @@ describe('the engine download', () => {
     expect(startOnnxDownload()).toBe(run);
     await run;
     expect(onnxState().state).toBe('ready');
+    // Its library by path, for a library that loads one itself (1.36).
+    expect(onnxState().library).toBe(path.join(versionDir(), 'linux-x64', 'libonnxruntime.so.1'));
     expect(readdirSync(path.join(versionDir(), 'linux-x64')).sort()).toEqual(['.verified.json', 'libonnxruntime.so.1', 'onnxruntime_binding.node']);
     // Nothing else of the tarball, and no temporary left.
     expect(readdirSync(versionDir())).toEqual(['linux-x64']);
@@ -340,7 +342,7 @@ describe('who may reach it', () => {
     const withIt = createPluginHost(hostBindingOf(manifest(['onnx'])), facts);
     expect(typeof withIt.onnx?.ensure).toBe('function');
     expect(typeof withIt.models?.ensure).toBe('function');
-    expect(withIt.version).toBe('1.35');
+    expect(withIt.version).toBe('1.36');
   });
 
   it('keeps an export to reading the state', async () => {

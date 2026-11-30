@@ -10,6 +10,7 @@
  * `startTelegram` is the reusable half: `buddi serve` starts the same surface
  * next to the scheduler in one process, sharing one pool and one provider.
  */
+import { readImage } from '../vision.js';
 import { deliverLeadingMedia, holdsTextForMedia, leadingMediaOf, mediaFirstViews } from './leading-media.js';
 import { waitingDelegation } from '../agents/delegation-chain.js';
 import { realpathSync } from 'node:fs';
@@ -663,6 +664,7 @@ export async function startTelegram(deps: TelegramDeps): Promise<TelegramHandle>
       if (attachments && attachments.length > 0) {
         options.attachments = attachments;
         options.loadArtifact = (id) => artifacts.load(id);
+        options.readImage = readImage;
       }
       const result = await runAgent(options);
       // Assigned in the result callback, which control flow cannot see.

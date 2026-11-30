@@ -230,6 +230,8 @@ export type {
   SecretsArea,
   ToolsArea,
   NetworkArea,
+  VisionArea,
+  PluginVisionReader,
 } from '../host/types.js';
 export type { OwnerPlace } from '../places.js';
 export type { OnnxRuntimeState, OnnxRuntimeStateName, OnnxSession, OnnxSessionOptions } from '../runtimes/onnx.js';

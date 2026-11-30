@@ -40,6 +40,7 @@ import { proposePolicy } from '../learning/policies.js';
 import { getProposal, keepProposal, policyTrackRecord, revokeKeptProposal, toProposal } from '../learning/store.js';
 import type { Proposal } from '../learning/types.js';
 import { registerChannel } from '../notifications/channels.js';
+import { registerVisionReader } from '../vision/readers.js';
 import { notifyOwner } from '../notifications/notify.js';
 import { AGENT_ACTION_MAX } from '../notifications/agent.js';
 import type { DeliverableMessage } from '../notifications/types.js';
@@ -91,6 +92,7 @@ import type {
   BuddiHost,
   ChannelsArea,
   PluginChannelMessage,
+  VisionArea,
   RegisterHost,
   DbArea,
   DirArea,
@@ -640,6 +642,7 @@ export function createPluginHost(binding: HostBinding, facts: HostFacts): BuddiH
   if (declared.has('schedule')) host.schedule = scheduleArea(facts);
   if (declared.has('secrets')) host.secrets = secretsArea(binding, facts, host);
   if (declared.has('owner:channel')) host.channels = channelsArea(binding);
+  if (declared.has('vision')) host.vision = visionArea(binding);
   // The owner's places (1.18): read-only, every column the owner set, in
   // their order. A database without the table (an older one mid-upgrade)
   // answers none rather than failing the plugin.
@@ -744,6 +747,7 @@ export function registerHostOf(binding: HostBinding): RegisterHost {
     tools: toolsAreaOf(binding),
     network: networkAreaOf(binding),
     ...(binding.uses.includes('owner:channel') ? { channels: channelsArea(binding) } : {}),
+    ...(binding.uses.includes('vision') ? { vision: visionArea(binding) } : {}),
   };
 }
 
@@ -837,6 +841,51 @@ function channelsArea(binding: HostBinding): ChannelsArea {
           if (host === undefined) return { refused: 'This process has no database for plugins.' };
           const answer = await channel.deliver(toPluginChannelMessage(message), host);
           return 'id' in answer ? { id: String(answer.id) } : { refused: String(answer.refused) };
+        },
+      });
+      (binding.release ??= []).push(remove);
+      return remove;
+    },
+  };
+}
+
+/**
+ * `vision` (1.36): a plugin's image reader, registered with core's registry
+ * under the plugin's own namespace. Core calls it from a run that is
+ * hydrating an image, outside any tool context, so each call is handed a
+ * host built over the pool the composition root gave, bound to the
+ * conversation and agent that asked: a model card it raises lands there.
+ */
+function visionArea(binding: HostBinding): VisionArea {
+  const { plugin } = binding;
+  return {
+    register(reader) {
+      if (!reader.kind.startsWith(`${plugin}.`) || reader.kind.length <= plugin.length + 1) {
+        throw new Error(`${plugin} may register a reader only in its own namespace (${plugin}.<what>), not ${reader.kind}`);
+      }
+      const engine = String(reader.engine ?? '').trim().slice(0, 60);
+      const revision = String(reader.revision ?? '').trim().slice(0, 200);
+      if (engine === '' || revision === '') throw new Error(`${plugin}'s reader ${reader.kind} needs an engine and a revision`);
+      const remove = registerVisionReader({
+        kind: reader.kind,
+        plugin,
+        engine,
+        revision,
+        async read(image, asked) {
+          const db = services.db;
+          if (db === undefined) return { refused: 'This process has no database for plugins.' };
+          const env = services.env ?? process.env;
+          const host = createPluginHost(binding, {
+            db,
+            now: () => new Date(),
+            timezone: ownerTimezone(services.timezone ?? (env as NodeJS.ProcessEnv)),
+            ...(asked.conversationId ? { conversationId: asked.conversationId } : {}),
+            ...(asked.agentId ? { agentId: asked.agentId } : {}),
+          });
+          const answer = await reader.read({ bytes: image.bytes, mime: image.mime, ...(image.filename ? { filename: image.filename } : {}) }, host);
+          if (answer && typeof (answer as { text?: unknown }).text === 'string') return { text: (answer as { text: string }).text };
+          if (answer && typeof (answer as { pending?: unknown }).pending === 'string') return { pending: String((answer as { pending: string }).pending) };
+          return { refused: String((answer as { refused?: unknown } | null)?.refused ?? 'The reader gave no answer.') };
         },
       });
       (binding.release ??= []).push(remove);
@@ -1536,6 +1585,7 @@ export function readOnlyHostOf(host: BuddiHost, what: string): BuddiHost {
   if (host.proposals) view.proposals = only('proposals', host.proposals, []);
   if (host.schedule) view.schedule = only('schedule', host.schedule, []);
   if (host.channels) view.channels = only('channels', host.channels, []);
+  if (host.vision) view.vision = only('vision', host.vision, []);
   // An export reads its own assets; it never writes them for its caller.
   if (host.assets) view.assets = only('assets', host.assets, ['list']);
   // An export may say where the engine and a model stand; it never asks for a download or runs one.

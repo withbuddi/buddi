@@ -19,6 +19,7 @@ export * from './codex-oauth.js';
 export * from './codex-direct.js';
 export * from './codex-profile.js';
 export * from './provider-models.js';
+export * from './vision.js';
 export * from './oauth.js';
 export * from './oauth-port.js';
 export * from './plugin-sign-in.js';

@@ -9,6 +9,12 @@ export interface AccountModel {
   isDefault: boolean;
   /** The host says this model reasons before it answers. Only known for hosts that say (Ollama). */
   thinks?: boolean;
+  /**
+   * The host says whether this model takes images. Only known for hosts that
+   * say (Ollama's `vision` capability). Ollama answers a text-only model
+   * sent an image as if there were none, so this is the one way to know.
+   */
+  vision?: boolean;
   /** The host's own number for this model's window, when it says (Anthropic, the ChatGPT backend, OpenRouter, vLLM do). */
   contextWindow?: number;
   /** The host says this is an image model, not one to chat with. Only known for hosts that say (mlxh, once loaded). */
@@ -56,6 +62,12 @@ export interface ListModelsOptions {
    * it off, since the sweep says nothing about a window.
    */
   capabilities?: boolean;
+  /**
+   * Ask only about these models, even when `capabilities` is false: the
+   * background refresh asks about the models agents actually use, so whether
+   * they take images is known without the picker being opened.
+   */
+  capabilitiesFor?: readonly string[];
 }
 
 /** Discovery is metadata only: no completion, prompt, or credential fallback. */
@@ -89,7 +101,9 @@ export async function listProviderModels(provider: ResolvedProvider, transport: 
     if (models.length > 1000) return { models: modelOptions(models).slice(0, 1000), truncated: true };
     if (data.has_more !== true) {
       const found = modelOptions(models);
-      return { models: options.capabilities === false ? found : await withCapabilities(provider, found, transport, signal), truncated: false };
+      const only = options.capabilitiesFor ? new Set(options.capabilitiesFor) : undefined;
+      if (options.capabilities === false && !only?.size) return { models: found, truncated: false };
+      return { models: await withCapabilities(provider, found, transport, signal, options.capabilities === false ? only : undefined), truncated: false };
     }
     if (typeof data.last_id !== 'string' || data.last_id.length > 2048 || seen.has(data.last_id)) throw new Error('Invalid model pagination.');
     cursor = data.last_id as string; seen.add(cursor);
@@ -112,8 +126,10 @@ async function withCapabilities(
   models: AccountModel[],
   transport: HttpTransport,
   signal: AbortSignal,
+  only?: ReadonlySet<string>,
 ): Promise<AccountModel[]> {
-  if (provider.kind !== 'openai' || !provider.compatible || models.length === 0 || models.length > CAPABILITY_SWEEP_MAX) return models;
+  const asked = only ? models.filter((m) => only.has(m.id)) : models;
+  if (provider.kind !== 'openai' || !provider.compatible || asked.length === 0 || asked.length > CAPABILITY_SWEEP_MAX) return models;
   const root = provider.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
   if (root === provider.baseUrl.replace(/\/+$/, '')) return models;
   /*
@@ -125,6 +141,7 @@ async function withCapabilities(
    */
   if (!provider.deviceKey && !(await isOllamaHost(root, transport, signal))) return models;
   const tagged = await Promise.all(models.map(async (model) => {
+    if (only && !only.has(model.id)) return model;
     try {
       const signed = provider.deviceKey ? signOllamaRequest('POST', `${root}/api/show`, provider.deviceKey) : null;
       const response = await transport(signed?.url ?? `${root}/api/show`, {
@@ -138,7 +155,7 @@ async function withCapabilities(
       const data = await response.json();
       const capabilities = Array.isArray(data?.capabilities) ? (data.capabilities as unknown[]) : null;
       if (!capabilities) return model;
-      return { ...model, thinks: capabilities.includes('thinking') };
+      return { ...model, thinks: capabilities.includes('thinking'), vision: capabilities.includes('vision') };
     } catch {
       return model;
     }
