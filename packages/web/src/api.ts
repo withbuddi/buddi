@@ -1976,6 +1976,26 @@ export interface SharedModelState {
   receivedBytes?: number;
 }
 
+/** Who describes images for models that can't see: automatic, one local Ollama model, the plugin's, or off. */
+export type DescriberSetting =
+  | { mode: 'auto' }
+  | { mode: 'off' }
+  | { mode: 'ollama'; accountId?: string; model: string }
+  | { mode: 'plugin' };
+
+/** `GET /api/vision`. */
+export interface VisionSettingsView {
+  setting: DescriberSetting;
+  /** The describer that answers now, and where it runs; null when none (or off). */
+  inUse: { engine: string; where: string; via: 'ollama' | 'plugin' } | null;
+  options: {
+    ollama: Array<{ accountId: string; label: string; model: string }>;
+    plugin: { kind: string; engine: string } | null;
+  };
+  /** The text reader in use, or null when none is installed. */
+  reader: { engine: string; kind: string } | null;
+}
+
 export interface RuntimesView {
   onnx: RuntimeState;
   models: SharedModelState[];
@@ -3248,6 +3268,9 @@ export const api = {
   setPaused: (paused: boolean) => post<{ paused: boolean }>('/pause', { paused }).then(statusChanged),
   service: () => get<ServiceView>('/service'),
   runtimes: () => get<RuntimesView>('/runtimes'),
+  /** Images for models that can't see: the describer and the reader (Settings → Model accounts). */
+  vision: () => get<VisionSettingsView>('/vision'),
+  setDescriber: (describer: DescriberSetting) => put<VisionSettingsView>('/vision', { describer }),
   removeEngine: () => del<RuntimesView>('/runtimes/onnx'),
   removeModel: (id: string) => del<RuntimesView>(`/runtimes/models/${encodeURIComponent(id)}`),
   /**

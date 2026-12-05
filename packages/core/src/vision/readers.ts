@@ -6,7 +6,9 @@
  * asks the active one when a model that cannot see is sent an image. Core
  * never knows more about a reader than this shape, the way it knows a
  * channel. One reader is active: the first registered that is still here.
- * Choosing between several in Settings is not built yet.
+ * Choosing between several in Settings is not built yet. A plugin may also
+ * register a describer (`registerDescriber`), which says what a picture shows;
+ * the gateway decides when one is used (`gateway/src/describer.ts`).
  */
 
 /** One image to read. */
@@ -67,4 +69,73 @@ export function listVisionReaders(): Array<Pick<CoreVisionReader, 'kind' | 'plug
 /** Tests only: forget every reader. */
 export function clearVisionReaders(): void {
   readers.clear();
+}
+
+/* ------------------------------------------------------------------ *
+ * Describers (BD-157): who says what a picture shows
+ * ------------------------------------------------------------------ */
+
+/** Who asked, the owner's language, and the signal that says core stopped waiting. */
+export interface VisionDescribeFacts extends VisionReadFacts {
+  /** The language to answer in, as a name: "French". */
+  language: string;
+  /** Aborted when core's time limit ran out: a describer stops its work (kills its process). */
+  signal?: AbortSignal;
+}
+
+/** One question about one picture, with the text a reader found in it. */
+export interface VisionQuestion {
+  question: string;
+  /** The text a reader found in the image, empty when none. */
+  ocrText: string;
+  /** The question, that text and the instruction to quote figures from it, ready to send. */
+  prompt: string;
+}
+
+/** What a describer answers. */
+export type VisionDescription =
+  /** One line (a caption) or a short answer, in the owner's language. */
+  | { text: string }
+  /** It cannot describe yet: its model waits on the owner's yes. The sentence says so. */
+  | { pending: string }
+  /** It will not describe this one; the sentence says why. */
+  | { refused: string };
+
+/** A describer as core keeps it: the same engine and revision rules as a reader. */
+export interface CoreVisionDescriber {
+  /** `<plugin>.<what>`. */
+  kind: string;
+  plugin: string;
+  /** What the model and the owner read: "Qwen3.5-2B". Read at every use. */
+  readonly engine: string;
+  /** Changes whenever the same image could be described differently: part of the cache key. Read at every use. */
+  readonly revision: string;
+  caption(image: VisionImage, facts: VisionDescribeFacts): Promise<VisionDescription>;
+  ask(image: VisionImage, question: VisionQuestion, facts: VisionDescribeFacts): Promise<VisionDescription>;
+}
+
+const describers = new Map<string, CoreVisionDescriber>();
+
+/** Add a describer; the returned function removes exactly this registration. */
+export function registerVisionDescriber(describer: CoreVisionDescriber): () => void {
+  describers.delete(describer.kind);
+  describers.set(describer.kind, describer);
+  return () => {
+    if (describers.get(describer.kind) === describer) describers.delete(describer.kind);
+  };
+}
+
+/** The plugin describer in use now (the first registered), or undefined. */
+export function activeVisionDescriber(): CoreVisionDescriber | undefined {
+  return describers.values().next().value;
+}
+
+/** Every registered describer, in registration order. */
+export function listVisionDescribers(): Array<Pick<CoreVisionDescriber, 'kind' | 'plugin' | 'engine' | 'revision'>> {
+  return [...describers.values()].map(({ kind, plugin, engine, revision }) => ({ kind, plugin, engine, revision }));
+}
+
+/** Tests only: forget every describer. */
+export function clearVisionDescribers(): void {
+  describers.clear();
 }

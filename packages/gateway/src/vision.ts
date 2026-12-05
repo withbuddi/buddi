@@ -14,11 +14,13 @@
  * - **The time limit.** A reader that does not answer in time is given up
  *   on for this request, and the image goes as it would have without one.
  *
- * With no reader registered this answers null at once and nothing changes.
+ * With no reader registered, a describer's caption still goes alone (BD-157):
+ * the model is told what the picture shows, and that no text was read. With
+ * neither, this answers null and nothing changes.
  */
 import { createHash } from 'node:crypto';
 import { activeVisionReader, type CoreVisionReader } from '@buddi/core';
-import { lookPrompt, type DescribeImage, type ImageCaption, type ImageReadContext, type ImageReading, type ImageToRead, type ReadImage } from '@buddi/runtime';
+import { type DescribeImage, type ImageCaption, type ImageReadContext, type ImageReading, type ImageToRead, type ReadImage } from '@buddi/runtime';
 import { CAPTION_BUDGET_MS, type ImageDescriber } from './describer.js';
 
 /** How often a read that waits on the owner's yes is tried again once he has said it. */
@@ -79,15 +81,20 @@ export function createImageReader(options: ImageReaderOptions = {}): ImageReader
 
   const read = (async (image, ctx): Promise<ImageReading | null> => {
     const reader = pick();
-    if (!reader) return null;
+    const describer = describerOf();
+    if (!reader && !describer) return null;
     const bytes = Buffer.from(image.data, 'base64');
     const sha = createHash('sha256').update(bytes).digest('hex');
     // The caption is asked for at the same time as the text, and waited for
     // only until the request's one budget runs out.
-    const describer = describerOf();
     const captioning: Promise<ImageCaption | undefined> = describer
-      ? describer.caption(sha, { bytes, mime: image.mime }, (ctx.startedAt ?? Date.now()) + budgetMs).catch(() => undefined)
+      ? describer.caption(sha, { bytes, mime: image.mime }, (ctx.startedAt ?? Date.now()) + budgetMs, { conversationId: ctx.conversationId, agentId: ctx.agentId }).catch(() => undefined)
       : Promise.resolve(undefined);
+    if (!reader) {
+      // No text reader: the caption alone, when there is one in time.
+      const caption = await captioning;
+      return caption && !('unavailable' in caption) ? { described: caption } : null;
+    }
     const withCaption = async (reading: { text: string; engine: string }): Promise<ImageReading> => {
       const caption = await captioning;
       return caption ? { ...reading, caption } : reading;
@@ -165,6 +172,11 @@ export function useImageDescriber(describer: ImageDescriber | undefined): void {
   processDescriber = describer;
 }
 
+/** The process's describer, for Settings. */
+export function currentImageDescriber(): ImageDescriber | undefined {
+  return processDescriber;
+}
+
 /** The process's reader: one cache for every surface. */
 export const readImage = createImageReader();
 
@@ -172,10 +184,10 @@ export const readImage = createImageReader();
 export function createDescribeImage(describerOf: () => ImageDescriber | undefined = () => processDescriber): DescribeImage {
   return {
     available: async () => (await describerOf()?.available()) ?? null,
-    ask: async (image, question, ocrText) => {
+    ask: async (image, question, ocrText, ctx) => {
       const describer = describerOf();
       if (!describer) return { unavailable: 'no describer' };
-      return describer.ask({ bytes: Buffer.from(image.data, 'base64'), mime: image.mime }, lookPrompt(question, ocrText));
+      return describer.ask({ bytes: Buffer.from(image.data, 'base64'), mime: image.mime }, question, ocrText, { conversationId: ctx.conversationId, agentId: ctx.agentId });
     },
   };
 }

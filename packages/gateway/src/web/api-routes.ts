@@ -1028,6 +1028,8 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { method: 'GET', path: '/api/runtimes', area: 'system', summary: 'The local-model engine (ONNX Runtime) and the shared models: state, version, sizes.', answer: '{ onnx: { state, version, sizeBytes, downloadBytes, platform, available, reason?, sessions }, models: ModelState[] }' },
   { method: 'DELETE', path: '/api/runtimes/onnx', area: 'system', summary: 'Remove the engine, and any recorded failure; the next plugin to need it asks again.', answer: 'the same as GET /api/runtimes', errors: '409 downloading' },
   { method: 'DELETE', path: '/api/runtimes/models/:id', area: 'system', summary: 'Remove one shared model.', answer: 'the same as GET /api/runtimes', errors: '409 downloading' },
+  { method: 'GET', path: '/api/vision', area: 'system', summary: 'Images for models that cannot see: the describer chosen and in use, the choices, and the text reader in use.', answer: '{ setting, inUse, options: { ollama, plugin }, reader }', errors: '503' },
+  { method: 'PUT', path: '/api/vision', area: 'system', summary: 'Choose the describer: automatic, a local Ollama vision model, the plugin\'s, or off.', body: "{ describer: { mode: 'auto' | 'ollama' | 'plugin' | 'off', model?, accountId? } }", answer: 'the same as GET /api/vision', errors: '400; 503' },
   { method: 'GET', path: '/api/version', area: 'system', summary: 'What is running, and what upgrading did before.' },
   { method: 'POST', path: '/api/version/check', area: 'system', summary: 'Check for a newer version now.', errors: '409; 503' },
   { method: 'PUT', path: '/api/version/check', area: 'system', summary: 'Turn the daily check on or off.', body: '{ enabled: boolean }', errors: '400' },
@@ -1378,6 +1380,8 @@ curl -N -H "Authorization: Bearer $BUDDI_TOKEN" "$BUDDI_URL/api/chat/conversatio
  * (the test holds both directions).
  */
 export const API_SINCE: Readonly<Record<string, string>> = {
+  'GET /api/vision': '0.1.0-pre.57',
+  'PUT /api/vision': '0.1.0-pre.57',
   'GET /api/files/:id': '0.1.0-pre.55',
   'GET /api/files/:id/versions/:version/source': '0.1.0-pre.55',
   'POST /api/files/:id/open': '0.1.0-pre.55',

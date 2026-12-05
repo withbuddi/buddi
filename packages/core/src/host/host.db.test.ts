@@ -27,7 +27,7 @@ import { configurePluginHost, createPluginHost, hostBindingOf, resetPluginHost }
 import type { BuddiHost } from './types.js';
 import { BlockedError } from '../plugin/url.js';
 import { clearChannels, deliverTo, listChannels } from '../notifications/channels.js';
-import { activeVisionReader, clearVisionReaders } from '../vision/readers.js';
+import { activeVisionDescriber, activeVisionReader, clearVisionDescribers, clearVisionReaders } from '../vision/readers.js';
 import type { RegisterHost } from './types.js';
 import { setOwnerProfile } from '../onboarding/store.js';
 import { countOpenAsks } from '../notifications/needs.js';
@@ -189,6 +189,48 @@ suite('ctx.buddi', () => {
       expect((await listChannels()).map((c) => c.kind)).not.toContain('pager.beep');
     } finally {
       clearChannels();
+    }
+  });
+
+  it('lets a plugin that declared vision register a describer, in its own namespace, with the language, the signal and a host bound to who asked', async () => {
+    clearVisionDescribers();
+    try {
+      const registry = new ToolRegistry();
+      let handed: { opts: unknown; plugin: string } | undefined;
+      let engine = 'TestVLM';
+      registry.register(plugin('vlm', {
+        uses: ['vision'],
+        register(host) {
+          const caption = async () => ({ text: 'x' });
+          expect(() => host.vision!.registerDescriber({ kind: 'other.describe', engine: 'E', revision: '1', caption, ask: caption })).toThrow(/own namespace/);
+          expect(() => host.vision!.registerDescriber({ kind: 'vlm.describe', engine: 'E', revision: '', caption, ask: caption })).toThrow(/engine and a revision/);
+          host.vision!.registerDescriber({
+            kind: 'vlm.describe', get engine() { return engine; }, revision: 'rev-1',
+            async caption(_image, opts, buddi) {
+              handed = { opts, plugin: (buddi as unknown as { plugin: string }).plugin };
+              return opts.language === 'French' ? { text: 'Un reçu.' } : { pending: 'Asked the owner.' };
+            },
+            async ask(_image, opts) {
+              return { text: `${opts.question}|${opts.ocrText}|${opts.prompt}` };
+            },
+          });
+        },
+      }));
+      const describer = activeVisionDescriber()!;
+      expect(describer).toMatchObject({ kind: 'vlm.describe', plugin: 'vlm', engine: 'TestVLM', revision: 'rev-1' });
+      configurePluginHost({ db: pool });
+      const bytes = new Uint8Array([1, 2, 3]);
+      const signal = new AbortController().signal;
+      expect(await describer.caption({ bytes, mime: 'image/png' }, { agentId: 'finance', language: 'French', signal })).toEqual({ text: 'Un reçu.' });
+      expect(handed).toEqual({ opts: { language: 'French', signal }, plugin: 'vlm' });
+      expect(await describer.caption({ bytes, mime: 'image/png' }, { language: 'English' })).toEqual({ pending: 'Asked the owner.' });
+      expect(await describer.ask({ bytes, mime: 'image/png' }, { question: 'Q', ocrText: 'T', prompt: 'P' }, { language: 'English' })).toEqual({ text: 'Q|T|P' });
+      engine = 'OtherVLM';
+      expect(describer.engine).toBe('OtherVLM');
+      registry.unregister('vlm');
+      expect(activeVisionDescriber()).toBeUndefined();
+    } finally {
+      clearVisionDescribers();
     }
   });
 

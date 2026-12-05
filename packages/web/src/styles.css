@@ -1582,6 +1582,16 @@ pre.wb-command-text { white-space: pre; word-break: normal; overflow-wrap: norma
   max-width: 88%;
 }
 .wb-msg[data-role='user'] .wb-msg-files { justify-content: flex-end; }
+/* A file and, when its picture went to the model as words, the line saying who described and read it. */
+.wb-msg-file { display: inline-flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.wb-msg[data-role='user'] .wb-msg-file { align-items: flex-end; }
+.wb-file-source {
+  max-width: 36ch;
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+.wb-msg[data-role='user'] .wb-file-source { text-align: right; }
 
 /* One file: a thumbnail or a family mark, then name and meta. The same tile
    before and after sending, so a file does not change shape when you press

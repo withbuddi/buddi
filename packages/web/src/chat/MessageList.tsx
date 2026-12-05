@@ -315,7 +315,7 @@ export function MessageList({
             {carried.length > 0 ? (
               <div className="wb-msg-files" role="list" aria-label="Files sent with this message">
                 {carried.map((block) => (
-                  <span role="listitem" key={block.artifactId}>
+                  <span role="listitem" key={block.artifactId} className="wb-msg-file">
                     {isPlayableAudio(block.mime) ? (
                       <AudioCard artifactId={block.artifactId} name={block.filename ?? 'Untitled file'} mime={block.mime} sizeBytes={block.sizeBytes} />
                     ) : (
@@ -324,10 +324,12 @@ export function MessageList({
                       mime={block.mime}
                       sizeBytes={block.sizeBytes}
                       thumbnail={isPreviewable(block.mime) ? previewUrl(block.artifactId) : null}
-                      {...(block.readAs ? readAsNote(block.readAs, block.describedBy) : {})}
+                      {...(block.readAs || block.describedBy ? readAsNote(block.readAs, block.describedBy) : {})}
                       {...(onOpenFile ? { onOpen: () => onOpenFile(block) } : {})}
                     />
                     )}
+                    {/* Who described it and who read it, said plainly: the model never saw the picture. */}
+                    {block.source ? <span className="wb-file-source">{block.source}</span> : null}
                   </span>
                 ))}
               </div>
@@ -1028,12 +1030,14 @@ function FeedbackMark({ feedback }: { feedback: MessageFeedback }): JSX.Element 
   );
 }
 
-/** The mark on an image a model that cannot see was sent as text: who read it, and who described it. */
-export function readAsNote(reader: string, describer: string | undefined): { note: string; noteTitle: string } {
-  return describer
-    ? {
-        note: 'read as text + description',
-        noteTitle: `This agent's model can't see images; it was sent the text ${reader} found in this one and a description by ${describer}.`,
-      }
-    : { note: 'read as text', noteTitle: `This agent's model can't see images; it was sent the text ${reader} found in this one.` };
+/** The mark on an image a model that cannot see was sent as words: who read it, and who described it. */
+export function readAsNote(reader: string | undefined, describer: string | undefined): { note: string; noteTitle: string } {
+  if (reader && describer) {
+    return {
+      note: 'read as text + description',
+      noteTitle: `This agent's model can't see images; it was sent the text ${reader} found in this one and a description by ${describer}.`,
+    };
+  }
+  if (describer) return { note: 'described', noteTitle: `This agent's model can't see images; it was sent a description of this one by ${describer}.` };
+  return { note: 'read as text', noteTitle: `This agent's model can't see images; it was sent the text ${reader ?? 'a reader'} found in this one.` };
 }

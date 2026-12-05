@@ -348,6 +348,23 @@ One reader is used: the
 first registered. The card says "reads the text in images you send to agents
 whose model can't see".
 
+`ctx.buddi.vision.registerDescriber({ kind, engine, revision, caption(image,
+{ language, signal }, buddi), ask(image, { question, ocrText, prompt,
+language, signal }, buddi) }): () => void` adds a describer: a model that
+says what a picture shows. Same rules as a reader (own namespace, engine and
+revision read at every use, both part of the cache key). Each call answers
+`{ text }`, `{ pending: sentence }` while its model waits on the owner (the
+caption is skipped and `look` says the describer is being set up), or `{
+refused }`; a throw rests the describer for three minutes. Core keeps
+captions per image in `core.image_captions` and aborts `signal` at its time
+limit (30 s for a caption, 60 s for a `look` answer): stop the work then,
+killing a child process if there is one. `ask`'s `prompt` already holds the
+question, the text a reader found and the instruction to quote figures from
+it. The gateway picks the describer: the owner's choice in Settings → Model
+accounts, then a local Ollama vision model, then the first plugin describer
+on a machine with at least 8 GB of memory. With no reader installed, the
+caption alone goes to the model.
+
 **plugins** (with `requires`, not a `uses` area). `ctx.buddi.plugins.call(name,
 exportName, args)` (1.18) calls a named read-only export of a plugin this one
 requires. Core enforces every edge of it: the target must be in the
@@ -1085,7 +1102,7 @@ keep its name (no `(vN)` in stored names), and `files.list` takes `latest`
 An older buddi ignores `composed` and has no `source`.
 
 1.36 adds the `vision` area (§4.2): `uses: ['vision']` gives
-`ctx.buddi.vision.register(reader)`, on the `register` hook's host too, and
+`ctx.buddi.vision.register(reader)` and `registerDescriber(describer)`, on the `register` hook's host too, and
 `onnx.state()` says the engine's `library` path once it is ready. An older
 buddi refuses `vision` in `uses` at staging.
 

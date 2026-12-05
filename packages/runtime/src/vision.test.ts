@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_CAPTION_CHARS, MAX_LOOK_ANSWER_CHARS, MAX_READ_TEXT_CHARS, OCR_CAUTION, lookAnswerText, lookPrompt, readAsTextBlock, viewableImages } from './vision.js';
+import { ImageReads, MAX_CAPTION_CHARS, MAX_LOOK_ANSWER_CHARS, MAX_READ_TEXT_CHARS, OCR_CAUTION, lookAnswerText, lookPrompt, readAsTextBlock, viewableImages } from './vision.js';
 
 describe('readAsTextBlock — the fence', () => {
   const image = { filename: 'scan.png', mime: 'image/png' };
@@ -99,5 +99,26 @@ describe('look — the prompt, the answer and the scope', () => {
       { content: [{ type: 'image', mime: 'image/png', data: 'iVBOR' }] },
     ]);
     expect([...images.keys()]).toEqual(['img-1']);
+  });
+});
+
+describe('BD-157 — a caption without a reader', () => {
+  it('tells the model what the picture shows, fenced, that no text was read, and never to state a figure', () => {
+    const block = readAsTextBlock({ filename: 'street.jpg', mime: 'image/jpeg' }, { described: { text: 'A cyclist on a yellow crossing.', engine: 'gemma4:12b', where: 'Ollama, on this Mac' } });
+    const text = (block as { text: string }).text;
+    expect(text).toContain('no text reader is installed');
+    expect(text).toContain('Caption by gemma4:12b');
+    expect(text).toContain('<<<image caption\nA cyclist on a yellow crossing.\nimage caption>>>');
+    expect(text).toContain('do not state any text or number from the picture');
+  });
+
+  it('reports the image as sent in words, described, with where the describer runs', async () => {
+    const reads = new ImageReads(async () => ({ described: { text: 'A street.', engine: 'Qwen3.5-2B', where: 'on this Mac' } }), { conversationId: 'c', agentId: 'a' });
+    await reads.blockFor({ artifactId: 'img-1', mime: 'image/png', data: 'AAAA' });
+    expect(reads.takeUnreported()).toEqual(['img-1']);
+    expect(reads.engine).toBeUndefined();
+    expect(reads.describer).toBe('Qwen3.5-2B');
+    expect(reads.describerWhere).toBe('on this Mac');
+    expect(reads.described.has('img-1')).toBe(true);
   });
 });

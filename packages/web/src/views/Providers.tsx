@@ -16,6 +16,7 @@ import { GEMINI_FALLBACK_MODEL, isGeminiAccount, isGeminiPro, limited, pickGemin
 import { MLXH_IMAGE_MODEL, firstMlxhModel, isMlxhAccount, mlxhNotAnswering } from '../mlxh';
 import { windowSourceWords } from '@buddi/core/window-words';
 import { SignInCode } from './parts/SignInCode';
+import { ImageDescriptions } from './ImageDescriptions';
 import { useSignIn, type SignInSlot } from '../signInTab';
 import { AGENTS_ROUTE, agentRoute } from '../routes';
 import { fmtClock, fmtMoment, fmtTime } from '../format';
@@ -138,6 +139,7 @@ export function Providers({ embedded, account }: { embedded?: boolean; account?:
           </div>
         )}
         </Section>
+        <ImageDescriptions />
       </>}
     </PageFrame>
   );

@@ -95,6 +95,8 @@ export type ChatBlock =
       readAs?: string;
       /** And a describer's one-line caption of it: the describer ("gemma4:12b"). */
       describedBy?: string;
+      /** The plain line under the image: "described by gemma4:12b (Ollama, on this Mac) · text by PaddleOCR". */
+      source?: string;
     }
   | { type: 'thinking'; text: string }
   /** A gated action the owner decided, come back into the thread as its result. */

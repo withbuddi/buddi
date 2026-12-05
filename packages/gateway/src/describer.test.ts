@@ -4,8 +4,10 @@
  */
 import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
-import type { CoreVisionReader } from '@buddi/core';
-import { ImageDescriber, ollamaDescriber, type DescriberBackend } from './describer.js';
+import type { CoreVisionDescriber, CoreVisionReader } from '@buddi/core';
+import { imageSourceLine, lookSettingUp } from '@buddi/runtime';
+import { ImageDescriber, ollamaDescriber, parseDescriberSetting, pickDescriber, thisMachine, type DescriberBackend } from './describer.js';
+import { telegramImagesLine } from './telegram/main.js';
 import type { LocalVisionModel } from './provider-accounts.js';
 import { createDescribeImage, createImageReader } from './vision.js';
 
@@ -146,5 +148,91 @@ describe('the Ollama describer', () => {
     expect(body.messages[0].content).toContain('written in French');
     expect(body.messages[0].images).toEqual([Buffer.from('png bytes').toString('base64')]);
     expect(b.revision).toBe('ollama/gemma4:12b/fr');
+  });
+});
+
+describe('BD-157 — which describer, in order', () => {
+  const gb = 1024 ** 3;
+  const qwen: CoreVisionDescriber = {
+    kind: 'vision.describe', plugin: 'vision', engine: 'Qwen3.5-2B', revision: 'q1',
+    caption: async () => ({ text: 'A street.' }), ask: async () => ({ text: 'Yes.' }),
+  };
+  const e4b = { ...local, model: 'gemma4:e4b', isDefault: false };
+
+  it('automatic: a local Ollama vision model, then the plugin describer, then none', () => {
+    expect(pickDescriber({ mode: 'auto' }, [e4b, local], qwen, 16 * gb)).toEqual({ via: 'ollama', model: local });
+    expect(pickDescriber({ mode: 'auto' }, [e4b], qwen, 16 * gb)).toEqual({ via: 'ollama', model: e4b });
+    expect(pickDescriber({ mode: 'auto' }, [], qwen, 16 * gb)).toEqual({ via: 'plugin', describer: qwen });
+    expect(pickDescriber({ mode: 'auto' }, [], undefined, 16 * gb)).toBeNull();
+  });
+
+  it('automatic leaves the plugin describer out below 8 GB of memory; pinned, it is used anyway', () => {
+    expect(pickDescriber({ mode: 'auto' }, [], qwen, 7 * gb)).toBeNull();
+    expect(pickDescriber({ mode: 'plugin' }, [], qwen, 7 * gb)).toEqual({ via: 'plugin', describer: qwen });
+  });
+
+  it('the pinned setting goes first: the plugin even with Ollama there, one Ollama model, or off', () => {
+    expect(pickDescriber({ mode: 'plugin' }, [local], qwen, 16 * gb)).toEqual({ via: 'plugin', describer: qwen });
+    expect(pickDescriber({ mode: 'ollama', model: 'gemma4:e4b' }, [local, e4b], qwen, 16 * gb)).toEqual({ via: 'ollama', model: e4b });
+    expect(pickDescriber({ mode: 'off' }, [local], qwen, 16 * gb)).toBeNull();
+  });
+
+  it('a pinned choice that is gone falls back to automatic', () => {
+    expect(pickDescriber({ mode: 'ollama', model: 'gone' }, [local], qwen, 16 * gb)).toEqual({ via: 'ollama', model: local });
+    expect(pickDescriber({ mode: 'plugin' }, [local], undefined, 16 * gb)).toEqual({ via: 'ollama', model: local });
+  });
+
+  it('reads the setting as kept, BD-152\'s { accountId, model } as a pinned Ollama model', () => {
+    expect(parseDescriberSetting(null)).toEqual({ mode: 'auto' });
+    expect(parseDescriberSetting({ accountId: 'a', model: 'gemma4:12b' })).toEqual({ mode: 'ollama', accountId: 'a', model: 'gemma4:12b' });
+    expect(parseDescriberSetting({ mode: 'plugin' })).toEqual({ mode: 'plugin' });
+    expect(parseDescriberSetting({ mode: 'off' })).toEqual({ mode: 'off' });
+    expect(parseDescriberSetting({ mode: 'ollama' })).toEqual({ mode: 'auto' });
+  });
+
+  it('the pinned plugin describer answers through ImageDescriber, with where it runs and the card bound to who asked', async () => {
+    const seen: unknown[] = [];
+    const plugin: CoreVisionDescriber = { ...qwen, caption: async (_i, facts) => { seen.push({ conversationId: facts.conversationId, language: facts.language }); return { text: 'A street.' }; } };
+    const pool = { query: vi.fn(async (sql: string) => (sql.includes('web_settings') ? { rows: [{ value: { mode: 'plugin' } }] } : { rows: [] })) };
+    const d = new ImageDescriber({ pool: pool as never, models: () => [local], plugin: () => plugin, memoryBytes: () => 16 * gb, log: () => {} });
+    await expect(d.caption('sha', png, Date.now() + 1000, { conversationId: 'conv-1', agentId: 'a' }))
+      .resolves.toEqual({ text: 'A street.', engine: 'Qwen3.5-2B', where: `on ${thisMachine()}` });
+    expect(seen).toEqual([{ conversationId: 'conv-1', language: 'English' }]);
+    await expect(d.inUse()).resolves.toEqual({ engine: 'Qwen3.5-2B', where: `on ${thisMachine()}`, via: 'plugin' });
+  });
+
+  it('while its download card waits: no caption, no breaker, and look says it is being set up', async () => {
+    const plugin: CoreVisionDescriber = { ...qwen, caption: async () => ({ pending: 'Asked the owner.' }), ask: async () => ({ pending: 'Asked the owner.' }) };
+    const d = new ImageDescriber({ models: () => [], plugin: () => plugin, memoryBytes: () => 16 * gb, log: () => {} });
+    await expect(d.caption('sha', png, Date.now() + 1000)).resolves.toBeUndefined();
+    await expect(d.available()).resolves.toBe('Qwen3.5-2B');
+    await expect(d.ask(png, 'what?')).resolves.toEqual({ pending: 'Asked the owner.', engine: 'Qwen3.5-2B' });
+    expect(lookSettingUp('Qwen3.5-2B')).toContain('being set up');
+  });
+
+  it('a caption even with no text reader installed', async () => {
+    const d = new ImageDescriber({ models: () => [local], backend: backend(async () => 'A cyclist on a crossing.'), log: () => {} });
+    const read = createImageReader({ reader: () => undefined, describer: () => d });
+    await expect(read({ artifactId: 'a1', mime: 'image/jpeg', data: 'AAAA' }, { conversationId: 'c', agentId: 'a', startedAt: Date.now() }))
+      .resolves.toEqual({ described: { text: 'A cyclist on a crossing.', engine: 'gemma4:12b' } });
+    // Neither a reader nor a describer: nothing changes.
+    await expect(createImageReader({ reader: () => undefined, describer: () => undefined })({ artifactId: 'a1', mime: 'image/jpeg', data: 'AAAA' }, { conversationId: 'c', agentId: 'a' }))
+      .resolves.toBeNull();
+  });
+});
+
+describe('BD-157 — the label', () => {
+  it('says who described, where, and who read, the same on the web and on Telegram', () => {
+    expect(imageSourceLine({ reader: 'PaddleOCR PP-OCRv6', describer: 'gemma4:12b', where: 'Ollama, on this Mac' }))
+      .toBe('described by gemma4:12b (Ollama, on this Mac) · text by PaddleOCR PP-OCRv6');
+    expect(imageSourceLine({ reader: null, describer: 'Qwen3.5-2B', where: 'on this Mac' })).toBe('described by Qwen3.5-2B (on this Mac)');
+    expect(imageSourceLine({ reader: 'PaddleOCR PP-OCRv6' })).toBe('text by PaddleOCR PP-OCRv6');
+    expect(telegramImagesLine({ reader: 'PaddleOCR PP-OCRv6', describer: 'gemma4:12b', describerWhere: 'Ollama, on this Mac' }))
+      .toBe('Photo described by gemma4:12b (Ollama, on this Mac) · text by PaddleOCR PP-OCRv6');
+    expect(telegramImagesLine({ reader: 'Paddle_OCR', describer: null, describerWhere: null })).toBe('Photo read as text by Paddle OCR');
+    expect(telegramImagesLine({ reader: null, describer: null, describerWhere: null })).toBeUndefined();
+    expect(ollamaDescriber(local, 'en').where).toBe(`Ollama, on ${thisMachine()}`);
+    expect(thisMachine('darwin')).toBe('this Mac');
+    expect(thisMachine('linux')).toBe('this computer');
   });
 });

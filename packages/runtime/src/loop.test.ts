@@ -2998,7 +2998,7 @@ describe('runAgent — images read as text for a model that cannot see', () => {
     // The record keeps the reference, never the text.
     expect(JSON.stringify(db.messages)).not.toContain('TOTAL EUR');
     expect(db.events.filter((e) => e.kind === 'run.read-as-text').map((e) => e.payload)).toEqual([
-      { artifactIds: ['art-img'], engine: 'OCRia-nano-1', describer: null, describedIds: [], model: 'claude-sonnet-5' },
+      { artifactIds: ['art-img'], engine: 'OCRia-nano-1', describer: null, describerWhere: null, describedIds: [], model: 'claude-sonnet-5' },
     ]);
   });
 

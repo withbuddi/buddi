@@ -841,6 +841,34 @@ export interface VisionArea {
    * in use at a time: the first registered.
    */
   register(reader: PluginVisionReader): () => void;
+  /**
+   * Add this plugin's describer, kind `<plugin>.<what>`: a model that says
+   * what a picture shows (a one-line caption above the read text, and the
+   * answers of the `look` tool). Same rules as a reader: engine and revision
+   * read at every use, core keeps captions per image (sha256, engine,
+   * revision) and stops waiting after a time limit, aborting `signal`. The
+   * gateway picks the describer: the owner's pinned choice, then a local
+   * Ollama vision model, then the first plugin describer registered.
+   */
+  registerDescriber(describer: PluginVisionDescriber): () => void;
+}
+
+/** A plugin's describer. Both calls are handed this plugin's host, bound to the conversation that asked. */
+export interface PluginVisionDescriber {
+  /** `<plugin>.<what>`, like `vision.describe`. */
+  kind: string;
+  /** What the model and the owner read: "Qwen3.5-2B". At most 60 characters, read at every use. */
+  engine: string;
+  /** Changes whenever the same image could be described differently. Part of the cache key, read at every use. */
+  revision: string;
+  /**
+   * One short sentence about the picture, in `language`. `{ pending }` while
+   * its model waits on the owner (no caption then), `{ refused }` to decline;
+   * a throw is a failure, and core rests the describer for a few minutes.
+   */
+  caption(image: { bytes: Uint8Array; mime: string; filename?: string }, opts: { language: string; signal: AbortSignal }, buddi: BuddiHost): Promise<{ text: string } | { pending: string } | { refused: string }>;
+  /** A short answer to `prompt` (the question, the read text and the instruction to quote figures from it). */
+  ask(image: { bytes: Uint8Array; mime: string; filename?: string }, opts: { question: string; ocrText: string; prompt: string; language: string; signal: AbortSignal }, buddi: BuddiHost): Promise<{ text: string } | { pending: string } | { refused: string }>;
 }
 
 /** A plugin's reader. `read` is handed this plugin's host, bound to the conversation that asked. */

@@ -30,9 +30,17 @@ Supported connections:
   sent to an agent whose model cannot see goes with a one-line caption by that
   model, in the owner's language, above the text a reader plugin found
   (fenced, capped at 300 characters, "may be wrong in details"). The model is
-  the one pinned in the web setting `vision.describer` (`{ accountId, model }`),
-  else the local account's default model when it sees, else its first one
-  that does. Captions are made once per image (sha256, model, language) and
+  chosen in Settings → Model accounts, "Images for models that can't see"
+  (the setting `vision.describer`): Automatic (the default) takes the local
+  account's default model when it sees, else its first one that does, and
+  with no such model the vision plugin's describer (Qwen3.5-2B, behind its own
+  download card, only on a machine with at least 8 GB of memory); the owner
+  may instead pin one Ollama model, the plugin's describer (even with Ollama
+  there), or Off. The same screen shows the text reader in use. With no reader
+  installed the caption goes alone. Under the image the web chat says plainly
+  who described it and read it ("described by gemma4:12b (Ollama, on this
+  Mac) · text by PaddleOCR PP-OCRv6"), and a Telegram reply ends with the same
+  line. Captions are made once per image (sha256, model, language) and
   kept in `core.image_captions`; one request waits at most 10 seconds for all
   its captions, and an image whose caption is not ready goes without one this
   turn. A describer that fails or takes over 30 seconds is left alone for 3

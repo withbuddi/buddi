@@ -95,6 +95,7 @@ import {
   DELEGATION_WAITING,
   MAX_NESTED_TURNS,
   projectTranscript,
+  imageSourceLine,
   producedArtifactIds,
   runAgent,
   type AttachmentRef,
@@ -423,6 +424,8 @@ export type ChatBlock =
       readAs?: string;
       /** And a describer's one-line caption of it: the describer ("gemma4:12b"). */
       describedBy?: string;
+      /** The plain line under the image: "described by gemma4:12b (Ollama, on this Mac) · text by PaddleOCR". */
+      source?: string;
     }
   | { type: 'thinking'; text: string }
   /**
@@ -758,21 +761,29 @@ async function withReadAsText(pool: Pool, conversationId: string, shown: Array<{
     [conversationId],
   ).catch(() => ({ rows: [] as Array<{ payload: unknown }> }));
   if (rows.length === 0) return;
-  const engines = new Map<string, string>();
-  const describers = new Map<string, string>();
+  // The latest run that sent an image as words says how it went.
+  const marks = new Map<string, { reader: string | null; describer: string | null; where: string | null }>();
+  const named = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value : null);
   for (const { payload } of rows) {
-    const p = (payload ?? {}) as { artifactIds?: unknown; engine?: unknown; describer?: unknown; describedIds?: unknown };
-    const engine = typeof p.engine === 'string' && p.engine.trim() !== '' ? p.engine : 'a reader';
-    for (const id of Array.isArray(p.artifactIds) ? p.artifactIds : []) if (typeof id === 'string') engines.set(id, engine);
-    if (typeof p.describer === 'string' && p.describer.trim() !== '') {
-      for (const id of Array.isArray(p.describedIds) ? p.describedIds : []) if (typeof id === 'string') describers.set(id, p.describer);
+    const p = (payload ?? {}) as { artifactIds?: unknown; engine?: unknown; describer?: unknown; describerWhere?: unknown; describedIds?: unknown };
+    const described = new Set(Array.isArray(p.describedIds) ? p.describedIds.filter((id): id is string => typeof id === 'string') : []);
+    for (const id of Array.isArray(p.artifactIds) ? p.artifactIds : []) {
+      if (typeof id !== 'string') continue;
+      const describer = described.has(id) ? named(p.describer) : null;
+      marks.set(id, { reader: named(p.engine), describer, where: describer ? named(p.describerWhere) : null });
     }
   }
   for (const message of shown) {
-    message.blocks = message.blocks.map((block) =>
-      block.type === 'attachment' && engines.has(block.artifactId)
-        ? { ...block, readAs: engines.get(block.artifactId)!, ...(describers.has(block.artifactId) ? { describedBy: describers.get(block.artifactId)! } : {}) }
-        : block);
+    message.blocks = message.blocks.map((block) => {
+      const mark = block.type === 'attachment' ? marks.get(block.artifactId) : undefined;
+      if (block.type !== 'attachment' || !mark || (!mark.reader && !mark.describer)) return block;
+      return {
+        ...block,
+        ...(mark.reader ? { readAs: mark.reader } : {}),
+        ...(mark.describer ? { describedBy: mark.describer } : {}),
+        source: imageSourceLine(mark),
+      };
+    });
   }
 }
 

@@ -40,7 +40,7 @@ import { proposePolicy } from '../learning/policies.js';
 import { getProposal, keepProposal, policyTrackRecord, revokeKeptProposal, toProposal } from '../learning/store.js';
 import type { Proposal } from '../learning/types.js';
 import { registerChannel } from '../notifications/channels.js';
-import { registerVisionReader } from '../vision/readers.js';
+import { registerVisionDescriber, registerVisionReader, type VisionDescription } from '../vision/readers.js';
 import { notifyOwner } from '../notifications/notify.js';
 import { AGENT_ACTION_MAX } from '../notifications/agent.js';
 import type { DeliverableMessage } from '../notifications/types.js';
@@ -850,7 +850,7 @@ function channelsArea(binding: HostBinding): ChannelsArea {
 }
 
 /**
- * `vision` (1.36): a plugin's image reader, registered with core's registry
+ * `vision` (1.36): a plugin's image reader and describer, registered with core's registries
  * under the plugin's own namespace. Core calls it from a run that is
  * hydrating an image, outside any tool context, so each call is handed a
  * host built over the pool the composition root gave, bound to the
@@ -858,17 +858,40 @@ function channelsArea(binding: HostBinding): ChannelsArea {
  */
 function visionArea(binding: HostBinding): VisionArea {
   const { plugin } = binding;
+  // Read each time they are asked for: a reader may switch engines (a model it was waiting on arrived).
+  const engineOf = (value: unknown): string => String(value ?? '').trim().slice(0, 60);
+  const revisionOf = (value: unknown): string => String(value ?? '').trim().slice(0, 200);
+  const check = (what: 'reader' | 'describer', entry: { kind: string; engine: unknown; revision: unknown }): void => {
+    if (!entry.kind.startsWith(`${plugin}.`) || entry.kind.length <= plugin.length + 1) {
+      throw new Error(`${plugin} may register a ${what} only in its own namespace (${plugin}.<what>), not ${entry.kind}`);
+    }
+    if (engineOf(entry.engine) === '' || revisionOf(entry.revision) === '') {
+      throw new Error(`${plugin}'s ${what} ${entry.kind} needs an engine and a revision`);
+    }
+  };
+  /** The plugin's host bound to who asked, or the sentence saying there is none. */
+  const hostFor = (asked: { conversationId?: string; agentId?: string }): BuddiHost | { refused: string } => {
+    const db = services.db;
+    if (db === undefined) return { refused: 'This process has no database for plugins.' };
+    const env = services.env ?? process.env;
+    return createPluginHost(binding, {
+      db,
+      now: () => new Date(),
+      timezone: ownerTimezone(services.timezone ?? (env as NodeJS.ProcessEnv)),
+      ...(asked.conversationId ? { conversationId: asked.conversationId } : {}),
+      ...(asked.agentId ? { agentId: asked.agentId } : {}),
+    });
+  };
+  /** A describer's answer, as core takes it: text, pending or refused, never anything else. */
+  const description = (answer: unknown): VisionDescription => {
+    const a = answer as { text?: unknown; pending?: unknown; refused?: unknown } | null | undefined;
+    if (a && typeof a.text === 'string') return { text: a.text };
+    if (a && typeof a.pending === 'string') return { pending: a.pending };
+    return { refused: String(a?.refused ?? 'The describer gave no answer.') };
+  };
   return {
     register(reader) {
-      if (!reader.kind.startsWith(`${plugin}.`) || reader.kind.length <= plugin.length + 1) {
-        throw new Error(`${plugin} may register a reader only in its own namespace (${plugin}.<what>), not ${reader.kind}`);
-      }
-      // Read each time they are asked for: a reader may switch engines (a model it was waiting on arrived).
-      const engineOf = (value: unknown): string => String(value ?? '').trim().slice(0, 60);
-      const revisionOf = (value: unknown): string => String(value ?? '').trim().slice(0, 200);
-      if (engineOf(reader.engine) === '' || revisionOf(reader.revision) === '') {
-        throw new Error(`${plugin}'s reader ${reader.kind} needs an engine and a revision`);
-      }
+      check('reader', reader);
       const remove = registerVisionReader({
         kind: reader.kind,
         plugin,
@@ -879,16 +902,8 @@ function visionArea(binding: HostBinding): VisionArea {
           return revisionOf(reader.revision) || 'unknown';
         },
         async read(image, asked) {
-          const db = services.db;
-          if (db === undefined) return { refused: 'This process has no database for plugins.' };
-          const env = services.env ?? process.env;
-          const host = createPluginHost(binding, {
-            db,
-            now: () => new Date(),
-            timezone: ownerTimezone(services.timezone ?? (env as NodeJS.ProcessEnv)),
-            ...(asked.conversationId ? { conversationId: asked.conversationId } : {}),
-            ...(asked.agentId ? { agentId: asked.agentId } : {}),
-          });
+          const host = hostFor(asked);
+          if ('refused' in host) return host;
           const answer = await reader.read({ bytes: image.bytes, mime: image.mime, ...(image.filename ? { filename: image.filename } : {}) }, host);
           if (answer && typeof (answer as { text?: unknown }).text === 'string') {
             const engine = engineOf((answer as { engine?: unknown }).engine);
@@ -896,6 +911,34 @@ function visionArea(binding: HostBinding): VisionArea {
           }
           if (answer && typeof (answer as { pending?: unknown }).pending === 'string') return { pending: String((answer as { pending: string }).pending) };
           return { refused: String((answer as { refused?: unknown } | null)?.refused ?? 'The reader gave no answer.') };
+        },
+      });
+      (binding.release ??= []).push(remove);
+      return remove;
+    },
+    registerDescriber(describer) {
+      check('describer', describer);
+      const image = (i: { bytes: Uint8Array; mime: string; filename?: string }) => ({ bytes: i.bytes, mime: i.mime, ...(i.filename ? { filename: i.filename } : {}) });
+      const remove = registerVisionDescriber({
+        kind: describer.kind,
+        plugin,
+        get engine() {
+          return engineOf(describer.engine) || 'an image describer';
+        },
+        get revision() {
+          return revisionOf(describer.revision) || 'unknown';
+        },
+        async caption(picture, facts) {
+          const host = hostFor(facts);
+          if ('refused' in host) return host;
+          const signal = facts.signal ?? new AbortController().signal;
+          return description(await describer.caption(image(picture), { language: facts.language, signal }, host));
+        },
+        async ask(picture, question, facts) {
+          const host = hostFor(facts);
+          if ('refused' in host) return host;
+          const signal = facts.signal ?? new AbortController().signal;
+          return description(await describer.ask(image(picture), { ...question, language: facts.language, signal }, host));
         },
       });
       (binding.release ??= []).push(remove);

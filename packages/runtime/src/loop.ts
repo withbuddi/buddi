@@ -47,6 +47,7 @@ import {
   LOOK_SCHEMA,
   LOOK_TOOL,
   LOOK_UNAVAILABLE,
+  lookSettingUp,
   lookAnswerText,
   viewableImages,
   type DescribeImage,
@@ -125,6 +126,12 @@ export interface RunAgentOptions {
    * describer is available, and the conversation holds an image.
    */
   describeImage?: DescribeImage;
+  /**
+   * Told once per batch of the owner's images that went as words (read text,
+   * a caption, or both), with who read and who described them: a surface
+   * that cannot show a mark on the image (Telegram) says so in the reply.
+   */
+  onImagesRead?: (report: { artifactIds: string[]; reader: string | null; describer: string | null; describerWhere: string | null }) => void;
   /**
    * "The assistant said something." Awaited, because a surface that answers it
    * by writing to the event log has to have that write *land* before the run
@@ -1082,7 +1089,7 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
     const reading = opts.readImage ? await opts.readImage(image, lookCtx).catch(() => null) : null;
     const ocr = reading && 'text' in reading ? reading.text : '';
     const answer = await opts.describeImage!.ask(image, question, ocr, lookCtx).catch(() => ({ unavailable: LOOK_UNAVAILABLE }));
-    return { ok: true, output: 'unavailable' in answer ? LOOK_UNAVAILABLE : lookAnswerText(image, answer) };
+    return { ok: true, output: 'unavailable' in answer ? LOOK_UNAVAILABLE : 'pending' in answer ? lookSettingUp(answer.engine) : lookAnswerText(image, answer) };
   };
   // What is persisted is the reference, never the base64.
   // The library learns of the use in the same statement that writes the
@@ -1132,9 +1139,15 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
     await appendEvent(
       pool,
       'run.read-as-text',
-      { artifactIds: ids, engine: reads!.engine ?? null, describer: reads!.describer ?? null, describedIds: ids.filter((id) => reads!.described.has(id)), model: snapshot.model, ...(opts.runId ? { runId: opts.runId } : {}) },
+      { artifactIds: ids, engine: reads!.engine ?? null, describer: reads!.describer ?? null, describerWhere: reads!.describerWhere ?? null, describedIds: ids.filter((id) => reads!.described.has(id)), model: snapshot.model, ...(opts.runId ? { runId: opts.runId } : {}) },
       conversationId,
     );
+    opts.onImagesRead?.({
+      artifactIds: ids,
+      reader: reads!.engine ?? null,
+      describer: reads!.describer ?? null,
+      describerWhere: reads!.describerWhere ?? null,
+    });
   };
   await reportReads();
   /*
