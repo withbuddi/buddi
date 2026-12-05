@@ -331,8 +331,17 @@ refused: sentence }`; a throw is a failure. Core keeps text per image by its
 sha256, `engine` and `revision`, never a failure or a pending answer, and
 gives up after 30 seconds; with no answer the image goes the way it would
 have without a reader. The model reads the text capped at 12,000 characters
-and fenced as file content, not the owner's words; the transcript keeps the
-image, and the web chat marks it "read as text". One reader is used: the
+and fenced as file content, not the owner's words, after a line saying it is
+OCR of a photo or scan with possible misreads, to quote numbers exactly as
+read, say when one is unclear, and never reconstruct or compute one; the
+transcript keeps the image, and the web chat marks it "read as text". A
+model card raised in `read` shows in that conversation's approval dock, and a
+notification's "See" opens it there (`#/chat/<agent>/<conversation>?approval=<id>`).
+Once the owner says yes, buddi tries the image again every few seconds while
+the download runs (up to 15 minutes) and then carries the conversation on with
+one turn that reads it, so the owner does not send it again; a no, a failure or
+a download that never finishes resumes the agent with the decision as before.
+One reader is used: the
 first registered. The card says "reads the text in images you send to agents
 whose model can't see".
 

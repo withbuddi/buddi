@@ -34,6 +34,8 @@ describe('chat links and history', () => {
     expect(parseChatRoute(chatRoute('agent name', 'a/b'))).toEqual({ agentId: 'agent name', conversationId: 'a/b' });
     expect(parseChatRoute('#/chat/%ZZ')).toBeNull();
     expect(parseChatRoute('#/approvals')).toBeNull();
+    // A notification's "See" on a card raised in the conversation.
+    expect(parseChatRoute('#/chat/scout/c1?approval=a-1')).toEqual({ agentId: 'scout', conversationId: 'c1', approval: 'a-1' });
   });
   it('opens an exact conversation from a bookmark instead of selecting the newest', async () => {
     window.history.replaceState(null, '', chatRoute('scout', 'scout-old'));

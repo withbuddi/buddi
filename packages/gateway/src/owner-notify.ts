@@ -111,7 +111,11 @@ export async function notifyApproval(pool: Queryable, opts: NotifyDeps, action: 
     // A question core asks in its own words ("Let the PNC pull use your browser?", "Download the … model?") is its own title.
     title: asksInOwnWords(action.tool) ? approvalAsk(action.tool, action.preview) : `${action.agentId} needs your approval to run ${action.tool}`,
     ...(action.preview ? { text: action.preview } : {}),
-    ...(action.conversationId ? { link: { route: `#/chat/${encodeURIComponent(action.agentId)}/${encodeURIComponent(action.conversationId)}` } } : {}),
+    // "See" opens the card itself: the conversation it was raised in, with its dock in front
+    // (a card buddi raised outside a call, such as a reader's model download, is in that dock too).
+    ...(action.conversationId
+      ? { link: { route: `#/chat/${encodeURIComponent(action.agentId)}/${encodeURIComponent(action.conversationId)}?approval=${encodeURIComponent(action.id)}` } }
+      : {}),
     agentId: action.agentId,
     actionId: action.id,
     dedupeKey: `approval:${action.id}`,

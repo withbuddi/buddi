@@ -38,7 +38,12 @@ export function pendingApprovals(
   const own = renderablesFrom({ messages: conversation.messages, descriptors: [], ...(awaiting ? { awaiting: new Map(awaiting) } : {}) })
     .filter((item) => item.source === 'approval')
     .map((item) => ({ approvalId: (item.props as { approvalId: string }).approvalId, toolUseId: item.id }));
-  return [...own, ...delegatedApprovals(conversation, agents)];
+  return [...own, ...delegatedApprovals(conversation, agents), ...raisedApprovals(conversation)];
+}
+
+/** What buddi asked here outside any call (a reader's model download): no call, so no Canvas tab. */
+export function raisedApprovals(conversation: ChatConversation | null): DockedApproval[] {
+  return (conversation?.raisedApprovals ?? []).map((item) => ({ approvalId: item.approvalId, toolUseId: '' }));
 }
 
 /** A colleague's approvals under this thread's delegations, decided here. */

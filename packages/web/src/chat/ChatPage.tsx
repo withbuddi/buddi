@@ -52,8 +52,8 @@ import { ROLE_MAKER, cannotRunFix, cannotRunSentence, introOf, startersOf, type 
 import { Composer, type ComposerDraft, type ComposerHandle } from './Composer';
 import { artifactRenderable, artifactTabId, type AttachmentBlock } from './attachments';
 import { QuestionPicker } from './QuestionPicker';
-import { ApprovalDock, type DockedApproval } from './ApprovalDock';
-import { OfferButtons, askedByLine, delegatedApprovals, useThreadActions } from './thread-actions';
+import { ApprovalDock, focusApprovalDock, type DockedApproval } from './ApprovalDock';
+import { OfferButtons, askedByLine, delegatedApprovals, raisedApprovals, useThreadActions } from './thread-actions';
 import { conversationLine } from './lifetime';
 import { CarryOverNote } from './CarryOver';
 import { MessageList, type LiveCall, type LiveTurnView } from './MessageList';
@@ -77,6 +77,8 @@ export interface ChatPageProps {
    * that the canvas is the owner's again and a poll never re-steals it.
    */
   requestedTab?: string | undefined;
+  /** The approval a notification's "See" named (`?approval=<id>`): the dock is put in front once it holds it. */
+  requestedApproval?: string | undefined;
   onConversationOpened?: (agentId: string, conversationId: string, replace?: boolean) => void;
   timezone: string;
   /**
@@ -144,6 +146,7 @@ export function ChatPage({
   newConversationSignal,
   requestedConversationId,
   requestedTab,
+  requestedApproval,
   onConversationOpened,
 }: ChatPageProps): JSX.Element {
   const thisMachine = useThisMachine();
@@ -782,11 +785,22 @@ export function ChatPage({
       // A colleague's approval under one of this thread's delegations is
       // decided here as well: the owner is here, not in the colleague's thread.
       ...delegatedApprovals(conversation, everyone),
-    ].filter((item) => !settledApprovals.has(item.approvalId)),
+      // And what buddi asked here outside any call: a reader's model download.
+      ...raisedApprovals(conversation),
+    ].filter((item, at, all) => !settledApprovals.has(item.approvalId) && all.findIndex((other) => other.approvalId === item.approvalId) === at),
     // `everyone` is only read for handles; the roster is stable for a render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [inlineApprovals, conversation?.delegatedApprovals, settledApprovals],
+    [inlineApprovals, conversation?.delegatedApprovals, conversation?.raisedApprovals, settledApprovals],
   );
+
+  // A notification's "See" on a card raised here: the dock in front, once.
+  const landedOn = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestedApproval || landedOn.current === requestedApproval) return;
+    if (!docked.some((item) => item.approvalId === requestedApproval)) return;
+    landedOn.current = requestedApproval;
+    requestAnimationFrame(() => focusApprovalDock());
+  }, [requestedApproval, docked]);
 
   /*
    * What the canvas turns to on its own.

@@ -77,16 +77,20 @@ export function chatRoute(agentId: string, conversationId?: string | null, tab?:
  * Take over button on Telegram), and the page honours it once and then leaves
  * the canvas alone.
  */
-export function parseChatRoute(hash: string): { agentId: string; conversationId?: string; tab?: string } | null {
+export function parseChatRoute(hash: string): { agentId: string; conversationId?: string; tab?: string; approval?: string } | null {
   if (parseGroupChatRoute(hash)) return null;
   const match = /^#\/chat\/([^/?]+)(?:\/([^/?]+))?(?:\?(.*))?$/.exec(hash);
   if (!match) return null;
   try {
-    const tab = new URLSearchParams(match[3] ?? '').get('tab');
+    const query = new URLSearchParams(match[3] ?? '');
+    const tab = query.get('tab');
+    // `?approval=<id>`: a notification's "See" on a card raised here; the page puts the dock in front.
+    const approval = query.get('approval');
     return {
       agentId: decodeURIComponent(match[1]!),
       ...(match[2] ? { conversationId: decodeURIComponent(match[2]) } : {}),
       ...(tab ? { tab } : {}),
+      ...(approval ? { approval } : {}),
     };
   } catch { return null; }
 }

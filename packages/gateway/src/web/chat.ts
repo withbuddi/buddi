@@ -26,7 +26,7 @@
  * `TelegramSurface.enqueue` chains them per chat: the second message waits, it
  * does not interleave.
  */
-import { readImage } from '../vision.js';
+import { READER_READY_STAMP, READER_READY_TURN, readImage } from '../vision.js';
 import { addUsage, usageView, type UsageView } from './usage-view.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -80,6 +80,7 @@ import {
   idleRolloverMs,
   feedbackForMessages,
   type MessageFeedbackView,
+  RUNTIMES_TOOL,
 } from '@buddi/core';
 import {
   BudgetExhausted,
@@ -540,6 +541,18 @@ export interface ChatTranscript {
    * `chain` is who is asking, from the agent that raised it up to this one.
    */
   delegatedApprovals?: DelegatedApprovalView[];
+  /**
+   * Approvals buddi raised in this conversation outside any tool call — the
+   * model download an image reader needs while it reads the owner's picture
+   * (`runtimes.download`). No call in the transcript carries them, so they
+   * are listed here and decided in the same dock as every other card.
+   */
+  raisedApprovals?: RaisedApprovalView[];
+}
+
+export interface RaisedApprovalView {
+  approvalId: string;
+  tool: string;
 }
 
 export interface DelegatedApprovalView {
@@ -639,6 +652,8 @@ export async function readChatTranscript(
   const approvals = new Map<string, TranscriptApproval>(actions.map(a => [String(a.id), a as TranscriptApproval]));
   // What this conversation's delegations are paused on, and what came back.
   const under = await delegatedState(pool, conversationId, String(conversation.agent_id), now);
+  // And what buddi asked here outside any call (a reader's model download).
+  const raised = raisedOutsideCalls(actions.map((a) => ({ id: String(a.id), tool: String(a.tool), state: String(a.state) })), messages.map((m) => ({ raw: m.content })));
 
   // Untaken, unexpired, this conversation's. A chip the owner clicks goes
   // through the same claim-once take the Telegram tap does.
@@ -710,7 +725,24 @@ export async function readChatTranscript(
     }))],
     ...(await runsOf(pool, conversationId)),
     ...(under.approvals.length > 0 ? { delegatedApprovals: under.approvals } : {}),
+    ...(raised.length > 0 ? { raisedApprovals: raised } : {}),
   };
+}
+
+/**
+ * The pending approvals of this conversation that no message mentions: a
+ * gated call's card is named in its `tool_result` ("awaiting owner approval
+ * (action …)", or `{ pending, actionId }`), so what is left was raised
+ * outside a call, by buddi itself, while the run read something.
+ */
+export function raisedOutsideCalls(
+  pending: ReadonlyArray<{ id: string; tool: string; state: string }>,
+  messages: ReadonlyArray<{ raw: unknown }>,
+): RaisedApprovalView[] {
+  const open = pending.filter((a) => a.state === 'pending');
+  if (open.length === 0) return [];
+  const said = JSON.stringify(messages.map((m) => m.raw));
+  return open.filter((a) => !said.includes(a.id)).map((a) => ({ approvalId: a.id, tool: a.tool }));
 }
 
 /**
@@ -1839,6 +1871,16 @@ export class WebChat {
     const agent = this.#deps.catalog.get(action.agentId);
     if (!agent) return;
     const conversationId = action.conversationId;
+    // A yes to the model an image reader needs: the message whose picture
+    // waited on it is read again and answered once the download is in place,
+    // instead of the agent being told now that a download started.
+    if (action.tool === RUNTIMES_TOOL && resume.state === 'succeeded' && readImage.waitingIn(conversationId)) {
+      void readImage.whenReady(conversationId).then(async (ready) => {
+        if (ready && await this.continueWithStamp({ conversationId, agentId: agent.id, text: READER_READY_TURN, stamp: READER_READY_STAMP })) return;
+        this.#enqueue(conversationId, async () => { await this.#run({ agent, conversationId, runId: randomUUID(), text: '', files: [], resume, approval: { tool: action.tool } }); });
+      }, (err: unknown) => this.#log(`web chat: waiting for the image reader in ${conversationId} failed: ${message(err)}`));
+      return;
+    }
     void (async () => {
       // A group conversation resumes as a group request, on the group's own
       // queue: the member that stopped runs on with the outcome, then the

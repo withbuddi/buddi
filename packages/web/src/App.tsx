@@ -552,6 +552,7 @@ export function App(): JSX.Element {
               {...(selectedGroup ? { onGroupAction: (kind: GroupAction) => setGroupAction({ kind, groupId: selectedGroup.id }) } : {})}
               requestedConversationId={groupLocation?.conversationId ?? chatLocation?.conversationId}
               requestedTab={chatLocation?.tab}
+              requestedApproval={chatLocation?.approval}
               onConversationOpened={conversationOpened}
               onSelectAgent={selectAgent}
               onWorking={setWorkingAgentId}

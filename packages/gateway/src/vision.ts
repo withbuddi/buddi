@@ -18,7 +18,23 @@
  */
 import { createHash } from 'node:crypto';
 import { activeVisionReader, type CoreVisionReader } from '@buddi/core';
-import type { ImageReading, ReadImage } from '@buddi/runtime';
+import type { ImageReadContext, ImageReading, ImageToRead, ReadImage } from '@buddi/runtime';
+
+/** How often a read that waits on the owner's yes is tried again once he has said it. */
+export const READY_POLL_MS = 3_000;
+/** How long a download may take before buddi stops waiting to answer the message again. */
+export const READY_LIMIT_MS = 15 * 60_000;
+/** How many conversations' waiting images are kept. */
+const WAITING_MAX = 64;
+
+/**
+ * The turn that carries on once the reader is ready: the owner's message is
+ * in the history with its image, which the run reads again now.
+ */
+export const READER_READY_TURN =
+  'The image reader is ready now. Read the picture in my earlier message again and answer that message.';
+/** The quiet line the thread shows for that turn instead of its words. */
+export const READER_READY_STAMP = 'Image reader ready';
 
 /** How long one read may take before the image goes without it. */
 export const VISION_READ_TIMEOUT_MS = 30_000;
@@ -32,9 +48,24 @@ export interface ImageReaderOptions {
   log?: (line: string) => void;
 }
 
+/** The process's reader, and what it knows about images waiting on the owner's yes. */
+export type ImageReader = ReadImage & {
+  cacheSize(): number;
+  /** Whether a read in this conversation answered "pending" (a model download waits on the owner). */
+  waitingIn(conversationId: string): boolean;
+  /**
+   * After the owner's yes: try the waiting image again every few seconds
+   * until the reader reads it (true) or gives up, fails or runs out of time
+   * (false). The text it reads is cached, so the run that follows does not
+   * read again. False at once when nothing waits there.
+   */
+  whenReady(conversationId: string, options?: { pollMs?: number; limitMs?: number; signal?: AbortSignal }): Promise<boolean>;
+};
+
 /** A `ReadImage` over the plugin readers, with its own cache. One per process. */
-export function createImageReader(options: ImageReaderOptions = {}): ReadImage & { cacheSize(): number } {
+export function createImageReader(options: ImageReaderOptions = {}): ImageReader {
   const cache = new Map<string, string>();
+  const waiting = new Map<string, { image: ImageToRead; ctx: ImageReadContext }>();
   const timeoutMs = options.timeoutMs ?? VISION_READ_TIMEOUT_MS;
   const pick = options.reader ?? activeVisionReader;
   const log = options.log ?? ((line: string) => console.error(line));
@@ -67,9 +98,15 @@ export function createImageReader(options: ImageReaderOptions = {}): ReadImage &
       if ('text' in answer) {
         cache.set(key, answer.text);
         while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
+        if (waiting.get(ctx.conversationId)?.image.artifactId === image.artifactId) waiting.delete(ctx.conversationId);
         return { text: answer.text, engine: reader.engine };
       }
-      if ('pending' in answer) return { pending: answer.pending, engine: reader.engine };
+      if ('pending' in answer) {
+        waiting.delete(ctx.conversationId);
+        waiting.set(ctx.conversationId, { image, ctx });
+        while (waiting.size > WAITING_MAX) waiting.delete(waiting.keys().next().value!);
+        return { pending: answer.pending, engine: reader.engine };
+      }
       log(`[vision] ${reader.kind} did not read an image: ${answer.refused}`);
       return null;
     } catch (err) {
@@ -78,8 +115,23 @@ export function createImageReader(options: ImageReaderOptions = {}): ReadImage &
     } finally {
       if (timer) clearTimeout(timer);
     }
-  }) as ReadImage & { cacheSize(): number };
+  }) as ImageReader;
   read.cacheSize = () => cache.size;
+  read.waitingIn = (conversationId) => waiting.has(conversationId);
+  read.whenReady = async (conversationId, opts = {}) => {
+    const entry = waiting.get(conversationId);
+    if (!entry) return false;
+    const pollMs = opts.pollMs ?? READY_POLL_MS;
+    const until = Date.now() + (opts.limitMs ?? READY_LIMIT_MS);
+    while (Date.now() < until && !opts.signal?.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+      const answer = await read(entry.image, entry.ctx);
+      if (answer === null) return false;
+      if ('text' in answer) return true;
+    }
+    log(`[vision] stopped waiting for the reader in conversation ${conversationId}`);
+    return false;
+  };
   return read;
 }
 

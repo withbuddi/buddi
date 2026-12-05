@@ -291,6 +291,14 @@ export interface ChatConversation {
    * same rows the colleague's own thread shows: deciding one here decides it.
    */
   delegatedApprovals?: DelegatedApproval[];
+  /** Approvals buddi raised here outside any tool call (a reader's model download). */
+  raisedApprovals?: RaisedApproval[];
+}
+
+/** An approval raised in this conversation by buddi itself, not by a call: no Canvas tab holds it. */
+export interface RaisedApproval {
+  approvalId: string;
+  tool: string;
 }
 
 /** A colleague's approval, shown where the owner is. */

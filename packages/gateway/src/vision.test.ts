@@ -51,4 +51,34 @@ describe('the gateway image reader', () => {
     expect(fn).toHaveBeenCalledTimes(5);
     expect(read.cacheSize()).toBe(1);
   });
+
+  it('remembers an image waiting on the owner\'s yes, and after it reads again until the reader answers', async () => {
+    const answers: Array<{ pending: string } | { text: string }> = [
+      { pending: 'asked to download' },
+      { pending: 'downloading' },
+      { pending: 'downloading' },
+      { text: 'GALLONS: 5.251' },
+    ];
+    const fn = vi.fn(async () => answers.shift()!);
+    const read = createImageReader({ reader: () => reader(fn), log: () => {} });
+    expect(read.waitingIn('c1')).toBe(false);
+    await expect(read.whenReady('c1', { pollMs: 1 })).resolves.toBe(false);
+    await read(image, who);
+    expect(read.waitingIn('c1')).toBe(true);
+    await expect(read.whenReady('c1', { pollMs: 1 })).resolves.toBe(true);
+    expect(read.waitingIn('c1')).toBe(false);
+    // The run that follows reads from the cache.
+    await expect(read(image, who)).resolves.toEqual({ text: 'GALLONS: 5.251', engine: 'TestOCR' });
+    expect(fn).toHaveBeenCalledTimes(4);
+  });
+
+  it('stops waiting when the reader refuses or the time runs out', async () => {
+    const once = reader(vi.fn().mockResolvedValueOnce({ pending: 'asked' }).mockResolvedValue({ refused: 'download failed' }));
+    const refusing = createImageReader({ reader: () => once, log: () => {} });
+    await refusing(image, who);
+    await expect(refusing.whenReady('c1', { pollMs: 1 })).resolves.toBe(false);
+    const slow = createImageReader({ reader: () => reader(async () => ({ pending: 'downloading' })), log: () => {} });
+    await slow(image, who);
+    await expect(slow.whenReady('c1', { pollMs: 1, limitMs: 10 })).resolves.toBe(false);
+  });
 });
