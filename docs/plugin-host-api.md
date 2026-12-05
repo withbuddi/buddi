@@ -317,15 +317,18 @@ see. `ctx.buddi.vision.register({ kind, engine, revision, read(image, buddi)
 `channels`, the area is also on the `register` hook's host, which is where a
 reader is normally registered, and it goes when the plugin does. `engine` is
 what the model and the owner read ("OCRia-nano-1", at most 60 characters);
-`revision` changes whenever the same image could read differently.
+`revision` changes whenever the same image could read differently. Both are
+read at every use, so a reader may answer them from getters and switch
+engines, say from a fallback to its own model once that model is in place.
 
 Core calls `read({ bytes, mime, filename? }, buddi)` when an image the owner
 attached goes to a model that takes none: the provider's row says so, the
 host said the model has no `vision` (Ollama), or the model turned an image
 down before (both kept per account and model). Never for a tool's picture.
 `buddi` is the plugin's host bound to the conversation and agent that asked,
-so a model card raised in `read` lands in that chat. It answers `{ text }`
-(markdown, empty when nothing was found), `{ pending: sentence }` while it
+so a model card raised in `read` lands in that chat. It answers `{ text, engine? }`
+(markdown, empty when nothing was found; `engine` when another engine than
+the reader's own read this image), `{ pending: sentence }` while it
 waits on the owner (the model is told the reader is being set up), or `{
 refused: sentence }`; a throw is a failure. Core keeps text per image by its
 sha256, `engine` and `revision`, never a failure or a pending answer, and

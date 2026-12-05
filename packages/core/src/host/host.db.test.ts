@@ -197,17 +197,18 @@ suite('ctx.buddi', () => {
     try {
       const registry = new ToolRegistry();
       let handed: { image: unknown; conversationId?: string; agentId?: string; plugin: string } | undefined;
+      let engine = 'TestOCR';
       registry.register(plugin('ocr', {
         uses: ['vision'],
         register(host) {
           expect(() => host.vision!.register({ kind: 'other.read', engine: 'E', revision: '1', read: async () => ({ text: '' }) })).toThrow(/own namespace/);
           expect(() => host.vision!.register({ kind: 'ocr.read', engine: '', revision: '1', read: async () => ({ text: '' }) })).toThrow(/engine and a revision/);
           host.vision!.register({
-            kind: 'ocr.read', engine: 'TestOCR', revision: 'rev-1',
+            kind: 'ocr.read', get engine() { return engine; }, revision: 'rev-1',
             async read(image, buddi) {
               const facts = buddi as unknown as { plugin: string };
               handed = { image, plugin: facts.plugin };
-              return { text: '# Receipt' };
+              return image.mime === 'image/heic' ? { text: '# Other', engine: 'Fallback' } : { text: '# Receipt' };
             },
           });
         },
@@ -218,6 +219,10 @@ suite('ctx.buddi', () => {
       const bytes = new Uint8Array([1, 2, 3]);
       expect(await reader.read({ bytes, mime: 'image/png', filename: 'r.png' }, { conversationId: undefined, agentId: 'finance' })).toEqual({ text: '# Receipt' });
       expect(handed).toEqual({ image: { bytes, mime: 'image/png', filename: 'r.png' }, plugin: 'ocr' });
+      // The engine is read each time, and a read may say another engine did it.
+      engine = 'OtherOCR';
+      expect(reader.engine).toBe('OtherOCR');
+      expect(await reader.read({ bytes, mime: 'image/heic' }, { agentId: 'finance' })).toEqual({ text: '# Other', engine: 'Fallback' });
       // Undeclared: no area.
       let undeclared: RegisterHost | undefined;
       registry.register(plugin('blind', { register(host) { undeclared = host; } }));

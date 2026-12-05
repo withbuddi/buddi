@@ -64,7 +64,7 @@ export type ImageReader = ReadImage & {
 
 /** A `ReadImage` over the plugin readers, with its own cache. One per process. */
 export function createImageReader(options: ImageReaderOptions = {}): ImageReader {
-  const cache = new Map<string, string>();
+  const cache = new Map<string, { text: string; engine: string }>();
   const waiting = new Map<string, { image: ImageToRead; ctx: ImageReadContext }>();
   const timeoutMs = options.timeoutMs ?? VISION_READ_TIMEOUT_MS;
   const pick = options.reader ?? activeVisionReader;
@@ -74,13 +74,16 @@ export function createImageReader(options: ImageReaderOptions = {}): ImageReader
     const reader = pick();
     if (!reader) return null;
     const bytes = Buffer.from(image.data, 'base64');
-    const key = `${createHash('sha256').update(bytes).digest('hex')}:${reader.engine}:${reader.revision}`;
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    // Engine and revision are read each time: a reader may switch engines between reads.
+    const keyNow = () => `${sha}:${reader.engine}:${reader.revision}`;
+    const key = keyNow();
     const kept = cache.get(key);
     if (kept !== undefined) {
       // Most recently used goes last, so the cap drops the oldest.
       cache.delete(key);
       cache.set(key, kept);
-      return { text: kept, engine: reader.engine };
+      return { text: kept.text, engine: kept.engine };
     }
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -96,10 +99,12 @@ export function createImageReader(options: ImageReaderOptions = {}): ImageReader
         return null;
       }
       if ('text' in answer) {
-        cache.set(key, answer.text);
+        const engine = answer.engine ?? reader.engine;
+        // Kept under the reader's engine and revision as they are after the read.
+        cache.set(keyNow(), { text: answer.text, engine });
         while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
         if (waiting.get(ctx.conversationId)?.image.artifactId === image.artifactId) waiting.delete(ctx.conversationId);
-        return { text: answer.text, engine: reader.engine };
+        return { text: answer.text, engine };
       }
       if ('pending' in answer) {
         waiting.delete(ctx.conversationId);

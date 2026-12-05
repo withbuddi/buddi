@@ -24,8 +24,8 @@ export interface VisionReadFacts {
 
 /** What a reader answers. */
 export type VisionReading =
-  /** The text it found, as markdown; empty when there is none. */
-  | { text: string }
+  /** The text it found, as markdown; empty when there is none. `engine` when another than the reader's own read it. */
+  | { text: string; engine?: string }
   /** It cannot read yet: its model waits on the owner's yes. The sentence says so. */
   | { pending: string }
   /** It will not read this one (a format it does not take, a failure); the sentence says why. */
@@ -36,10 +36,10 @@ export interface CoreVisionReader {
   /** `<plugin>.<what>`. */
   kind: string;
   plugin: string;
-  /** What the model and the owner read: "OCRia-nano-1". */
-  engine: string;
-  /** Changes whenever the same image could read differently: part of the cache key. */
-  revision: string;
+  /** What the model and the owner read: "OCRia-nano-1". Read at every use: it may change. */
+  readonly engine: string;
+  /** Changes whenever the same image could read differently: part of the cache key. Read at every use. */
+  readonly revision: string;
   read(image: VisionImage, facts: VisionReadFacts): Promise<VisionReading>;
 }
 

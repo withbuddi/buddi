@@ -81,4 +81,29 @@ describe('the gateway image reader', () => {
     await slow(image, who);
     await expect(slow.whenReady('c1', { pollMs: 1, limitMs: 10 })).resolves.toBe(false);
   });
+
+  it('follows a reader that switches engines, and labels a read by the engine that did it', async () => {
+    let ready = false;
+    const switching: CoreVisionReader = {
+      kind: 'vision-test.ocr',
+      plugin: 'vision-test',
+      get engine() { return ready ? 'PP-OCRv6' : 'Apple Vision'; },
+      get revision() { return ready ? 'p1' : 'a1'; },
+      // The read finds out the model has arrived, switches, and reads with it.
+      read: vi.fn(async () => {
+        ready = true;
+        return { text: 'TOTAL 19.52' };
+      }),
+    };
+    const read = createImageReader({ reader: () => switching });
+    await expect(read(image, who)).resolves.toEqual({ text: 'TOTAL 19.52', engine: 'PP-OCRv6' });
+    // Kept under the engine it switched to, so the next turn does not read again.
+    await expect(read(image, who)).resolves.toEqual({ text: 'TOTAL 19.52', engine: 'PP-OCRv6' });
+    expect(switching.read).toHaveBeenCalledTimes(1);
+
+    const fallback = reader(vi.fn(async () => ({ text: 'HEIC TOTAL', engine: 'Apple Vision' })));
+    const other = createImageReader({ reader: () => fallback });
+    await expect(other(image, who)).resolves.toEqual({ text: 'HEIC TOTAL', engine: 'Apple Vision' });
+    await expect(other(image, who)).resolves.toEqual({ text: 'HEIC TOTAL', engine: 'Apple Vision' });
+  });
 });

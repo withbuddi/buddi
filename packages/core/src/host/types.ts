@@ -845,19 +845,24 @@ export interface VisionArea {
 
 /** A plugin's reader. `read` is handed this plugin's host, bound to the conversation that asked. */
 export interface PluginVisionReader {
-  /** `<plugin>.<what>`, like `vision-ocria.ocr`. */
+  /** `<plugin>.<what>`, like `vision.ocr`. */
   kind: string;
-  /** What the model and the owner read: "OCRia-nano-1". At most 60 characters. */
+  /**
+   * What the model and the owner read: "OCRia-nano-1". At most 60 characters.
+   * Read at every use, so a getter may change it: a reader that
+   * reads with a fallback until its own model arrives says which one is in use.
+   */
   engine: string;
-  /** Changes whenever the same image could read differently (a model revision, a setting). Part of the cache key. */
+  /** Changes whenever the same image could read differently (a model revision, a setting). Part of the cache key; read at every use like `engine`. */
   revision: string;
   /**
-   * Read one image. `{ text }` is markdown, empty when nothing was found;
+   * Read one image. `{ text }` is markdown, empty when nothing was found,
+   * with `engine` when another engine than the reader's own read this one;
    * `{ pending }` says the reader is waiting on the owner (a download card);
    * `{ refused }` says why it will not. A throw is a failure: nothing is
    * kept, and the image goes as it would have without a reader.
    */
-  read(image: { bytes: Uint8Array; mime: string; filename?: string }, buddi: BuddiHost): Promise<{ text: string } | { pending: string } | { refused: string }>;
+  read(image: { bytes: Uint8Array; mime: string; filename?: string }, buddi: BuddiHost): Promise<{ text: string; engine?: string } | { pending: string } | { refused: string }>;
 }
 
 /** What a plugin's channel is handed: the message as stored, never an approval's id or an offer's prompt. */

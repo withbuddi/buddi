@@ -863,14 +863,21 @@ function visionArea(binding: HostBinding): VisionArea {
       if (!reader.kind.startsWith(`${plugin}.`) || reader.kind.length <= plugin.length + 1) {
         throw new Error(`${plugin} may register a reader only in its own namespace (${plugin}.<what>), not ${reader.kind}`);
       }
-      const engine = String(reader.engine ?? '').trim().slice(0, 60);
-      const revision = String(reader.revision ?? '').trim().slice(0, 200);
-      if (engine === '' || revision === '') throw new Error(`${plugin}'s reader ${reader.kind} needs an engine and a revision`);
+      // Read each time they are asked for: a reader may switch engines (a model it was waiting on arrived).
+      const engineOf = (value: unknown): string => String(value ?? '').trim().slice(0, 60);
+      const revisionOf = (value: unknown): string => String(value ?? '').trim().slice(0, 200);
+      if (engineOf(reader.engine) === '' || revisionOf(reader.revision) === '') {
+        throw new Error(`${plugin}'s reader ${reader.kind} needs an engine and a revision`);
+      }
       const remove = registerVisionReader({
         kind: reader.kind,
         plugin,
-        engine,
-        revision,
+        get engine() {
+          return engineOf(reader.engine) || 'a text reader';
+        },
+        get revision() {
+          return revisionOf(reader.revision) || 'unknown';
+        },
         async read(image, asked) {
           const db = services.db;
           if (db === undefined) return { refused: 'This process has no database for plugins.' };
@@ -883,7 +890,10 @@ function visionArea(binding: HostBinding): VisionArea {
             ...(asked.agentId ? { agentId: asked.agentId } : {}),
           });
           const answer = await reader.read({ bytes: image.bytes, mime: image.mime, ...(image.filename ? { filename: image.filename } : {}) }, host);
-          if (answer && typeof (answer as { text?: unknown }).text === 'string') return { text: (answer as { text: string }).text };
+          if (answer && typeof (answer as { text?: unknown }).text === 'string') {
+            const engine = engineOf((answer as { engine?: unknown }).engine);
+            return { text: (answer as { text: string }).text, ...(engine ? { engine } : {}) };
+          }
           if (answer && typeof (answer as { pending?: unknown }).pending === 'string') return { pending: String((answer as { pending: string }).pending) };
           return { refused: String((answer as { refused?: unknown } | null)?.refused ?? 'The reader gave no answer.') };
         },
