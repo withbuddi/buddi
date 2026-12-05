@@ -39,6 +39,13 @@ describe('files in the thread', () => {
     expect(screen.getByText('Spreadsheet · 900 B').getAttribute('title')).toBeNull();
   });
 
+  it('names the describer too when the image went with a description', () => {
+    const read: ChatMessage = { ...sent, blocks: sent.blocks.map((b) => (b.type === 'attachment' && b.artifactId === 'a-img' ? { ...b, readAs: 'PaddleOCR', describedBy: 'gemma4:12b' } : b)) };
+    render(<Tooltip.Provider><MessageList messages={[read]} live={[]} now={0} onOpen={() => {}} emptyHint="" /></Tooltip.Provider>);
+    const mark = screen.getByText('Image · 2.7 MB · read as text + description');
+    expect(mark.getAttribute('title')).toContain('the text PaddleOCR found in this one and a description by gemma4:12b');
+  });
+
   it('opens a clicked file through the page, which puts it on the canvas', () => {
     const onOpenFile = vi.fn();
     render(<Tooltip.Provider><MessageList messages={[sent]} live={[]} now={0} onOpen={() => {}} onOpenFile={onOpenFile} emptyHint="" /></Tooltip.Provider>);

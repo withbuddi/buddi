@@ -24,6 +24,26 @@ Supported connections:
   not stop the run: buddi sends that turn again with each screenshot replaced by
   a line of text, and sends no more pictures for the rest of the run. The run's
   events record it once, as `run.images-refused`.
+- **Describing images for a model that cannot see.** When the owner has a
+  vision model in Ollama on this machine (an account whose address is loopback
+  and that holds no device key, and a model Ollama tags `vision`), an image
+  sent to an agent whose model cannot see goes with a one-line caption by that
+  model, in the owner's language, above the text a reader plugin found
+  (fenced, capped at 300 characters, "may be wrong in details"). The model is
+  the one pinned in the web setting `vision.describer` (`{ accountId, model }`),
+  else the local account's default model when it sees, else its first one
+  that does. Captions are made once per image (sha256, model, language) and
+  kept in `core.image_captions`; one request waits at most 10 seconds for all
+  its captions, and an image whose caption is not ready goes without one this
+  turn. A describer that fails or takes over 30 seconds is left alone for 3
+  minutes: the note then says "no description: describer unavailable", and
+  nothing is downloaded instead. Such a model is also given the core tool
+  `look(artifact_id, question)` while the conversation holds an image: one of
+  the owner's images in this conversation per call, one call at a time, the
+  question sent with the read text and the rule to quote figures from it, the
+  answer fenced and capped at 2,000 characters (60-second limit); when the
+  describer is unavailable it answers in one sentence that it cannot look.
+  The web chat marks such an image "read as text + description".
 - Previously configured Claude subscription/setup tokens, imported as legacy accounts.
   These are preserved, not promoted to refreshable OAuth connections. Token expiry and
   subscription renewal date are unknown. The extracted Chrome extension package is

@@ -56,4 +56,19 @@ suite('the read-as-text mark', () => {
       expect.not.objectContaining({ readAs: expect.anything() }),
     ]);
   });
+
+  it('names the describer on the images whose note carried its caption', async () => {
+    const { rows } = await pool.query(`insert into core.conversations (agent_id) values ('finance') returning id`);
+    const conversationId = String(rows[0].id);
+    const ids = ['33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444'];
+    await pool.query(`insert into core.messages (conversation_id, role, content) values ($1, 'user', $2::jsonb)`,
+      [conversationId, JSON.stringify(ids.map((artifactId) => ({ type: 'artifact_ref', artifactId, mime: 'image/png', kind: 'image' })))]);
+    await pool.query(`insert into core.events (kind, conversation_id, payload) values ('run.read-as-text', $1, $2::jsonb)`,
+      [conversationId, JSON.stringify({ artifactIds: ids, engine: 'PaddleOCR', describer: 'gemma4:12b', describedIds: [ids[0]] })]);
+    const files = (await readChatTranscript(pool, conversationId))!.messages[0]!.blocks.filter((b) => b.type === 'attachment');
+    expect(files).toEqual([
+      expect.objectContaining({ readAs: 'PaddleOCR', describedBy: 'gemma4:12b' }),
+      expect.not.objectContaining({ describedBy: expect.anything() }),
+    ]);
+  });
 });

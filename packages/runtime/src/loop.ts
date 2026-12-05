@@ -42,7 +42,18 @@ import {
   type AttachmentRef,
   type LoadArtifact,
 } from './attachments.js';
-import { ImageReads, type ReadImage } from './vision.js';
+import {
+  ImageReads,
+  LOOK_SCHEMA,
+  LOOK_TOOL,
+  LOOK_UNAVAILABLE,
+  lookAnswerText,
+  viewableImages,
+  type DescribeImage,
+  type ImageReadContext,
+  type ImageToRead,
+  type ReadImage,
+} from './vision.js';
 
 /**
  * The narrow slice of `pg.Pool` the loop needs. Depending on this instead of
@@ -108,6 +119,12 @@ export interface RunAgentOptions {
    * down; absent, everything is as it was.
    */
   readImage?: ReadImage;
+  /**
+   * The describer behind the `look` tool (`vision.ts`). Injected beside
+   * `readImage`. `look` is offered only when the model cannot see, a
+   * describer is available, and the conversation holds an image.
+   */
+  describeImage?: DescribeImage;
   /**
    * "The assistant said something." Awaited, because a surface that answers it
    * by writing to the event log has to have that write *land* before the run
@@ -1037,6 +1054,36 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
     enforceCaps: true,
     ...(blindReads ? { reads: blindReads } : {}),
   });
+  /*
+   * `look`, planned once like native search: a model that cannot see may ask
+   * a describer about an image the owner sent in this conversation, when one
+   * is available now. Never a tool's picture; never for a model that sees.
+   */
+  const viewable = viewableImages([...history, { content: userBlocks }]);
+  const lookCtx: ImageReadContext = { conversationId, agentId: agent.id };
+  const lookBy = !capabilities.multimodalImage && opts.describeImage && opts.loadArtifact && viewable.size > 0 && !allowedTools.has(LOOK_TOOL)
+    ? await opts.describeImage.available(lookCtx).catch(() => null)
+    : null;
+  const offeredTools = lookBy ? [...tools, LOOK_SCHEMA] : tools;
+  /** One `look` call: one image of this conversation. Calls run one at a time (the turn's loop awaits each; the describer queues). */
+  const look = async (input: unknown): Promise<{ ok: true; output: string } | { ok: false; reason: 'invalid-args'; message: string }> => {
+    const { artifact_id: id, question } = (input ?? {}) as { artifact_id?: unknown; question?: unknown };
+    if (typeof id !== 'string' || typeof question !== 'string' || question.trim() === '') {
+      return { ok: false, reason: 'invalid-args', message: 'look takes one artifact_id and one question.' };
+    }
+    const known = viewable.get(id);
+    if (!known) {
+      return { ok: false, reason: 'invalid-args', message: 'That is not an image in this conversation: look only at an image the owner sent here, by the artifact id its note carries.' };
+    }
+    const loaded = await opts.loadArtifact!(id).catch(() => null);
+    if (!loaded) return { ok: false, reason: 'invalid-args', message: 'That image could not be loaded.' };
+    const image: ImageToRead = { artifactId: id, mime: loaded.mime || known.mime, filename: known.filename ?? null, data: loaded.data };
+    // The text a reader found goes with the question (cached: it was read for the note).
+    const reading = opts.readImage ? await opts.readImage(image, lookCtx).catch(() => null) : null;
+    const ocr = reading && 'text' in reading ? reading.text : '';
+    const answer = await opts.describeImage!.ask(image, question, ocr, lookCtx).catch(() => ({ unavailable: LOOK_UNAVAILABLE }));
+    return { ok: true, output: 'unavailable' in answer ? LOOK_UNAVAILABLE : lookAnswerText(image, answer) };
+  };
   // What is persisted is the reference, never the base64.
   // The library learns of the use in the same statement that writes the
   // reference: a file the owner sent here, or one first saved elsewhere and
@@ -1085,7 +1132,7 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
     await appendEvent(
       pool,
       'run.read-as-text',
-      { artifactIds: ids, engine: reads!.engine ?? null, model: snapshot.model, ...(opts.runId ? { runId: opts.runId } : {}) },
+      { artifactIds: ids, engine: reads!.engine ?? null, describer: reads!.describer ?? null, describedIds: ids.filter((id) => reads!.described.has(id)), model: snapshot.model, ...(opts.runId ? { runId: opts.runId } : {}) },
       conversationId,
     );
   };
@@ -1113,7 +1160,7 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
     resume ? 'run.resumed' : 'run.started',
     {
       agentId: agent.id,
-      tools: tools.map(t => t.name),
+      tools: offeredTools.map(t => t.name),
       maxTurns: agent.maxTurns,
       // The per-run snapshot: which company this run's data went to, on which
       // model, under which credential. Written before the first call, so it is
@@ -1216,7 +1263,7 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
           : system,
       ),
       messages: scrubDeep(opts.transcript?.bound ? opts.transcript.bound(messages) : messages),
-      tools: waitingForOwner ? [] : tools,
+      tools: waitingForOwner ? [] : offeredTools,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       ...(search.enabled && !waitingForOwner ? { nativeSearch: { maxUses: search.maxUses } } : {}),
       ...(agent.thinking ? { thinking: agent.thinking } : {}),
@@ -1447,7 +1494,7 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
         {
           name: call.name,
           input: call.input,
-          tier: registry.tierOf(call.name) ?? 'per-call',
+          tier: lookBy && call.name === LOOK_TOOL ? 'auto' : registry.tierOf(call.name) ?? 'per-call',
           ...(registry.hasSideEffect(call.name) ? { sideEffect: true } : {}),
           ...(ctx.jobId ? { jobId: ctx.jobId } : {}),
         },
@@ -1458,6 +1505,8 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
       // Recheck every returned call, including calls to installed but hidden tools.
       const outcome = ctx.signal?.aborted
         ? { ok: false as const, reason: 'cancelled' as const, message: 'Cancelled before dispatch; no action was taken.' }
+        : lookBy && call.name === LOOK_TOOL
+        ? await look(call.input)
         : allowedTools.has(call.name)
         ? await registry.invoke(call.name, call.input, {
             ...toolCtx,
@@ -1511,7 +1560,8 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
         results.push({
           type: 'tool_result',
           tool_use_id: call.id,
-          content: JSON.stringify(outcome.output ?? null),
+          // `look` answers in its own fenced words, not as JSON.
+          content: lookBy && call.name === LOOK_TOOL && typeof outcome.output === 'string' ? outcome.output : JSON.stringify(outcome.output ?? null),
         });
         await appendEvent(
           pool,
@@ -1610,6 +1660,8 @@ async function runAgentOnce(opts: RunAgentOptions): Promise<RunResult> {
     // a run must not die between two tool calls over one; an oversize one
     // goes as a placeholder, the way a replayed one does.
     const leasedRefs = toArtifactRefBlocks(leased.flatMap((item) => item.attachments ?? []));
+    // An image sent mid-run may be looked at too.
+    viewableImages([{ content: leasedRefs }], viewable);
     // A model that cannot see, or has turned images down this run, reads them as text.
     const leasedReads = !capabilities.multimodalImage || imagesRefused ? reads : undefined;
     const sentRefs = leasedRefs.length === 0 ? [] : degradeContent(await hydrateContent(leasedRefs, opts.loadArtifact, leasedReads ? { reads: leasedReads } : {}), capabilities);

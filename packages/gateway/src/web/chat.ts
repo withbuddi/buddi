@@ -26,7 +26,7 @@
  * `TelegramSurface.enqueue` chains them per chat: the second message waits, it
  * does not interleave.
  */
-import { READER_READY_STAMP, READER_READY_TURN, readImage } from '../vision.js';
+import { READER_READY_STAMP, READER_READY_TURN, describeImage, readImage } from '../vision.js';
 import { addUsage, usageView, type UsageView } from './usage-view.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -421,6 +421,8 @@ export type ChatBlock =
       type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null;
       /** The model could not see this image and was sent the text a reader found in it: the reader's engine. */
       readAs?: string;
+      /** And a describer's one-line caption of it: the describer ("gemma4:12b"). */
+      describedBy?: string;
     }
   | { type: 'thinking'; text: string }
   /**
@@ -757,14 +759,20 @@ async function withReadAsText(pool: Pool, conversationId: string, shown: Array<{
   ).catch(() => ({ rows: [] as Array<{ payload: unknown }> }));
   if (rows.length === 0) return;
   const engines = new Map<string, string>();
+  const describers = new Map<string, string>();
   for (const { payload } of rows) {
-    const p = (payload ?? {}) as { artifactIds?: unknown; engine?: unknown };
+    const p = (payload ?? {}) as { artifactIds?: unknown; engine?: unknown; describer?: unknown; describedIds?: unknown };
     const engine = typeof p.engine === 'string' && p.engine.trim() !== '' ? p.engine : 'a reader';
     for (const id of Array.isArray(p.artifactIds) ? p.artifactIds : []) if (typeof id === 'string') engines.set(id, engine);
+    if (typeof p.describer === 'string' && p.describer.trim() !== '') {
+      for (const id of Array.isArray(p.describedIds) ? p.describedIds : []) if (typeof id === 'string') describers.set(id, p.describer);
+    }
   }
   for (const message of shown) {
     message.blocks = message.blocks.map((block) =>
-      block.type === 'attachment' && engines.has(block.artifactId) ? { ...block, readAs: engines.get(block.artifactId)! } : block);
+      block.type === 'attachment' && engines.has(block.artifactId)
+        ? { ...block, readAs: engines.get(block.artifactId)!, ...(describers.has(block.artifactId) ? { describedBy: describers.get(block.artifactId)! } : {}) }
+        : block);
   }
 }
 
@@ -2577,7 +2585,7 @@ export class WebChat {
       ...(room && deps.groupMemoryPreamble
         ? { memoryPreamble: () => deps.groupMemoryPreamble!(room.context.id) }
         : deps.memoryPreamble ? { memoryPreamble: deps.memoryPreamble } : {}),
-      ...(deps.artifacts ? { loadArtifact: (id: string) => deps.artifacts!.load(id), readImage } : {}),
+      ...(deps.artifacts ? { loadArtifact: (id: string) => deps.artifacts!.load(id), readImage, describeImage } : {}),
       // Awaited: the runtime waits for this row before it writes anything
       // else, so "the assistant appended a message" is always ordered before
       // the `run.finished` of the turn that wrote it. Fired and forgotten, the

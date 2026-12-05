@@ -557,6 +557,23 @@ suite('named provider accounts', () => {
       expect(await kept()).toEqual({});
     } finally { await new Promise<void>((r, reject) => server.close(e => e ? reject(e) : r())); }
   });
+  it('describes images only with a seeing model on a loopback account that holds no device key', async () => {
+    const f = fixture();
+    const insert = (id: string, auth: string, baseUrl: string, defaultModel: string, vision: Record<string, string>, secretRef: string | null = null) => pool.query(
+      `insert into core.provider_accounts (id,label,kind,auth,base_url,default_model,secret_ref,model_vision) values ($1,$1,'openai-compatible',$2,$3,$4,$5,$6::jsonb)`,
+      [id, auth, baseUrl, defaultModel, secretRef, JSON.stringify(vision)]);
+    await insert('vis-local', 'none', 'http://localhost:11434/v1', 'gemma4:12b', { 'gemma4:e4b': 'sees', 'gemma4:12b': 'sees', 'text-only': 'blind', 'gone-blind': 'refused' });
+    await insert('vis-lan', 'none', 'http://192.168.1.20:11434/v1', 'llava', { llava: 'sees' });
+    await insert('vis-cloud', 'device-key', 'https://ollama.com/v1', 'glm-5.3-flash', { 'glm-5.3-flash': 'sees' }, 'ref');
+    await f.service.initialize();
+    const local = f.service.localVisionModels().filter((m) => m.accountId.startsWith('vis-'));
+    // The account's default model first; nothing off the machine, nothing blind or refusing.
+    expect(local.map((m) => [m.accountId, m.model, m.isDefault])).toEqual([
+      ['vis-local', 'gemma4:12b', true],
+      ['vis-local', 'gemma4:e4b', false],
+    ]);
+    await pool.query(`delete from core.provider_accounts where id like 'vis-%'`);
+  });
   it('sends a tool-calling turn through the explicitly assigned compatible endpoint', async () => {
     const f = fixture(); await f.service.initialize();
     let requestBody: any, authorization: string | undefined;

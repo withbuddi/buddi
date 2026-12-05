@@ -18,7 +18,8 @@
  */
 import { createHash } from 'node:crypto';
 import { activeVisionReader, type CoreVisionReader } from '@buddi/core';
-import type { ImageReadContext, ImageReading, ImageToRead, ReadImage } from '@buddi/runtime';
+import { lookPrompt, type DescribeImage, type ImageCaption, type ImageReadContext, type ImageReading, type ImageToRead, type ReadImage } from '@buddi/runtime';
+import { CAPTION_BUDGET_MS, type ImageDescriber } from './describer.js';
 
 /** How often a read that waits on the owner's yes is tried again once he has said it. */
 export const READY_POLL_MS = 3_000;
@@ -46,6 +47,10 @@ export interface ImageReaderOptions {
   reader?: () => CoreVisionReader | undefined;
   timeoutMs?: number;
   log?: (line: string) => void;
+  /** The describer whose one-line caption goes above the text; the process's by default. */
+  describer?: () => ImageDescriber | undefined;
+  /** One request's time budget for its captions. */
+  captionBudgetMs?: number;
 }
 
 /** The process's reader, and what it knows about images waiting on the owner's yes. */
@@ -69,12 +74,24 @@ export function createImageReader(options: ImageReaderOptions = {}): ImageReader
   const timeoutMs = options.timeoutMs ?? VISION_READ_TIMEOUT_MS;
   const pick = options.reader ?? activeVisionReader;
   const log = options.log ?? ((line: string) => console.error(line));
+  const describerOf = options.describer ?? (() => processDescriber);
+  const budgetMs = options.captionBudgetMs ?? CAPTION_BUDGET_MS;
 
   const read = (async (image, ctx): Promise<ImageReading | null> => {
     const reader = pick();
     if (!reader) return null;
     const bytes = Buffer.from(image.data, 'base64');
     const sha = createHash('sha256').update(bytes).digest('hex');
+    // The caption is asked for at the same time as the text, and waited for
+    // only until the request's one budget runs out.
+    const describer = describerOf();
+    const captioning: Promise<ImageCaption | undefined> = describer
+      ? describer.caption(sha, { bytes, mime: image.mime }, (ctx.startedAt ?? Date.now()) + budgetMs).catch(() => undefined)
+      : Promise.resolve(undefined);
+    const withCaption = async (reading: { text: string; engine: string }): Promise<ImageReading> => {
+      const caption = await captioning;
+      return caption ? { ...reading, caption } : reading;
+    };
     // Engine and revision are read each time: a reader may switch engines between reads.
     const keyNow = () => `${sha}:${reader.engine}:${reader.revision}`;
     const key = keyNow();
@@ -83,7 +100,7 @@ export function createImageReader(options: ImageReaderOptions = {}): ImageReader
       // Most recently used goes last, so the cap drops the oldest.
       cache.delete(key);
       cache.set(key, kept);
-      return { text: kept.text, engine: kept.engine };
+      return withCaption({ text: kept.text, engine: kept.engine });
     }
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -104,7 +121,7 @@ export function createImageReader(options: ImageReaderOptions = {}): ImageReader
         cache.set(keyNow(), { text: answer.text, engine });
         while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
         if (waiting.get(ctx.conversationId)?.image.artifactId === image.artifactId) waiting.delete(ctx.conversationId);
-        return { text: answer.text, engine };
+        return withCaption({ text: answer.text, engine });
       }
       if ('pending' in answer) {
         waiting.delete(ctx.conversationId);
@@ -140,5 +157,28 @@ export function createImageReader(options: ImageReaderOptions = {}): ImageReader
   return read;
 }
 
+/** The process's describer, set once by `buddi serve` (it needs the provider accounts and the database). */
+let processDescriber: ImageDescriber | undefined;
+
+/** Set (or, with undefined, clear) the process's describer. */
+export function useImageDescriber(describer: ImageDescriber | undefined): void {
+  processDescriber = describer;
+}
+
 /** The process's reader: one cache for every surface. */
 export const readImage = createImageReader();
+
+/** `look` over a describer: the question goes with the read text and the instruction to quote figures from it. */
+export function createDescribeImage(describerOf: () => ImageDescriber | undefined = () => processDescriber): DescribeImage {
+  return {
+    available: async () => (await describerOf()?.available()) ?? null,
+    ask: async (image, question, ocrText) => {
+      const describer = describerOf();
+      if (!describer) return { unavailable: 'no describer' };
+      return describer.ask({ bytes: Buffer.from(image.data, 'base64'), mime: image.mime }, lookPrompt(question, ocrText));
+    },
+  };
+}
+
+/** The process's `look`. */
+export const describeImage: DescribeImage = createDescribeImage();

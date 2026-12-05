@@ -39,6 +39,16 @@ const REPORTED_WINDOWS_MAX = 1000;
  */
 export type ModelVision = 'sees' | 'blind' | 'refused';
 
+/** A model on this machine that can look at a picture (`localVisionModels`). */
+export interface LocalVisionModel {
+  accountId: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  /** The account's default model. */
+  isDefault: boolean;
+}
+
 /** What a kept map says of one model, or undefined when nothing was learned. */
 export function modelVisionOf(map: Record<string, unknown> | null | undefined, model: string): ModelVision | undefined {
   const value = map?.[model];
@@ -590,6 +600,24 @@ export class ProviderAccounts {
       [id, JSON.stringify(capped), revision]);
     const current = this.#rows.get(id);
     if (rows[0] && current && current.revision === revision) this.#rows.set(id, { ...current, modelVision: rows[0].modelVision });
+  }
+
+  /**
+   * The models that can describe an image on this machine: every model the
+   * host said `sees`, on an enabled account whose address is loopback and
+   * that holds no device key (Ollama Cloud tags `vision` too, and its ids
+   * carry no ":cloud"). An image sent to one never leaves the machine. The
+   * account's own default model first.
+   */
+  localVisionModels(): LocalVisionModel[] {
+    const out: LocalVisionModel[] = [];
+    for (const row of this.#rows.values()) {
+      if (!row.enabled || row.deleting || row.auth === 'device-key' || !isLocalAccount(row)) continue;
+      const models = Object.keys(row.modelVision ?? {}).filter((model) => modelVisionOf(row.modelVision, model) === 'sees');
+      models.sort((a, b) => Number(b === row.defaultModel) - Number(a === row.defaultModel));
+      for (const model of models) out.push({ accountId: row.id, label: row.label, baseUrl: row.baseUrl, model, isDefault: model === row.defaultModel });
+    }
+    return out;
   }
 
   /** Whether a model of this account takes images, as last learned; undefined when nothing was. */

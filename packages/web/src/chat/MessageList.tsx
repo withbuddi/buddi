@@ -324,7 +324,7 @@ export function MessageList({
                       mime={block.mime}
                       sizeBytes={block.sizeBytes}
                       thumbnail={isPreviewable(block.mime) ? previewUrl(block.artifactId) : null}
-                      {...(block.readAs ? { note: 'read as text', noteTitle: `This agent's model can't see images; it was sent the text ${block.readAs} found in this one.` } : {})}
+                      {...(block.readAs ? readAsNote(block.readAs, block.describedBy) : {})}
                       {...(onOpenFile ? { onOpen: () => onOpenFile(block) } : {})}
                     />
                     )}
@@ -1026,4 +1026,14 @@ function FeedbackMark({ feedback }: { feedback: MessageFeedback }): JSX.Element 
       {feedback.note ? <span className="wb-msg-feedback-note">“{feedback.note}”</span> : null}
     </div>
   );
+}
+
+/** The mark on an image a model that cannot see was sent as text: who read it, and who described it. */
+export function readAsNote(reader: string, describer: string | undefined): { note: string; noteTitle: string } {
+  return describer
+    ? {
+        note: 'read as text + description',
+        noteTitle: `This agent's model can't see images; it was sent the text ${reader} found in this one and a description by ${describer}.`,
+      }
+    : { note: 'read as text', noteTitle: `This agent's model can't see images; it was sent the text ${reader} found in this one.` };
 }

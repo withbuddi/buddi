@@ -93,6 +93,8 @@ export type ChatBlock =
       type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null;
       /** The model could not see this image and was sent the text a reader found in it: the reader's engine. */
       readAs?: string;
+      /** And a describer's one-line caption of it: the describer ("gemma4:12b"). */
+      describedBy?: string;
     }
   | { type: 'thinking'; text: string }
   /** A gated action the owner decided, come back into the thread as its result. */
