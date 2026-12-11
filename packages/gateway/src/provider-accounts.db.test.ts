@@ -3,7 +3,8 @@ import { createMemoryVault, createPool, providerFromEnv, runMigrations, type Age
 import { testDatabaseUrl } from '@buddi/core/testing';
 import type { Pool } from 'pg';
 import { createServer } from 'node:http';
-import { ProviderAccounts } from './provider-accounts.js';
+import { ProviderAccounts, REFUSAL_TTL_MS } from './provider-accounts.js';
+import { ImageDescriber } from './describer.js';
 const url = await testDatabaseUrl();
 const suite = url ? describe : describe.skip;
 const name = `buddi_provider_accounts_${process.pid}`;
@@ -533,45 +534,84 @@ suite('named provider accounts', () => {
       const a = await f.service.save({ label: 'Local', kind: 'openai-compatible', auth: 'none', baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'text-only', enabled: true });
       await f.service.assign('ledger', { accountId: a.id, model: 'text-only' });
       const kept = async () => (await pool.query('select model_vision as m from core.provider_accounts where id=$1', [a.id])).rows[0].m;
+      const refusals = async () => (await pool.query('select model_refusals as m from core.provider_accounts where id=$1', [a.id])).rows[0].m;
+      const revision = async () => (await pool.query('select revision from core.provider_accounts where id=$1', [a.id])).rows[0].revision;
+      const sees = (model: string) => f.service.provider({ kind: 'openai', accountId: a.id, model } as never).capabilities?.multimodalImage;
       // Nothing learned: the row stands.
-      expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'text-only' } as never).capabilities?.multimodalImage).toBe(true);
+      expect(sees('text-only')).toBe(true);
       // The host says (Ollama's capability list, through the picker's sweep).
-      f.listModels.mockResolvedValueOnce({ models: [{ id: 'text-only', name: 'T', isDefault: true, vision: false }, { id: 'eyes', name: 'E', isDefault: false, vision: true }], truncated: false } as never);
+      f.listModels.mockResolvedValueOnce({ models: [{ id: 'text-only', name: 'T', isDefault: true, vision: false }, { id: 'eyes', name: 'E', isDefault: false, vision: true }, { id: 'far:cloud', name: 'F', isDefault: false, vision: true }, { id: 'proxied', name: 'P', isDefault: false, vision: true, remote: true }], truncated: false } as never);
       await f.service.models(a.id, true);
-      await vi.waitFor(async () => expect(await kept()).toEqual({ 'text-only': 'blind', eyes: 'sees' }));
+      await vi.waitFor(async () => expect(await kept()).toEqual({ 'text-only': 'blind', eyes: 'sees', 'far:cloud': 'remote', proxied: 'remote' }));
       expect(f.service.modelVision(a.id, 'text-only')).toBe('blind');
-      expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'text-only' } as never).capabilities?.multimodalImage).toBe(false);
-      expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'eyes' } as never).capabilities?.multimodalImage).toBe(true);
-      // A model the host calls seeing that turns an image down is remembered as refusing.
+      expect(sees('text-only')).toBe(false);
+      expect(sees('eyes')).toBe(true);
+      // A remote model still sees, for the agent that chose it; it only never describes.
+      expect(sees('proxied')).toBe(true);
+      expect(f.service.localVisionModels().filter((m) => m.accountId === a.id).map((m) => m.model)).toEqual(['eyes']);
+      // A model the host calls seeing that turns an image down is remembered as refusing, apart from the host's word.
       const image = { role: 'user' as const, content: [{ type: 'image' as const, mime: 'image/png', data: 'iVBORw0K' }] };
       await expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'eyes' } as never).complete({ system: 's', messages: [image], tools: [] })).rejects.toMatchObject({ reason: 'images-unsupported' });
-      expect(await kept()).toMatchObject({ eyes: 'refused' });
-      expect(f.service.provider({ kind: 'openai', accountId: a.id, model: 'eyes' } as never).capabilities?.multimodalImage).toBe(false);
+      expect(Object.keys(await refusals())).toEqual(['eyes']);
+      expect(sees('eyes')).toBe(false);
       // The host's word does not undo a refusal.
-      f.listModels.mockResolvedValueOnce({ models: [{ id: 'eyes', name: 'E', isDefault: false, vision: true }], truncated: false } as never);
+      f.listModels.mockResolvedValueOnce({ models: [{ id: 'text-only', name: 'T', isDefault: true, vision: false }, { id: 'eyes', name: 'E', isDefault: false, vision: true }], truncated: false } as never);
       await f.service.models(a.id, true);
-      expect(await kept()).toMatchObject({ eyes: 'refused' });
+      expect(sees('eyes')).toBe(false);
+      // That full listing no longer has the cloud models: they are forgotten.
+      await vi.waitFor(async () => expect(await kept()).toEqual({ 'text-only': 'blind', eyes: 'sees' }));
+      // A refusal older than a week is tried again.
+      await pool.query(`update core.provider_accounts set model_refusals=$2::jsonb where id=$1`, [a.id, JSON.stringify({ eyes: new Date(Date.now() - REFUSAL_TTL_MS - 1000).toISOString() })]);
+      await f.service.load();
+      expect(sees('eyes')).toBe(true);
+      // Saving the account (any edit) clears a recent one.
+      await pool.query(`update core.provider_accounts set model_refusals=$2::jsonb where id=$1`, [a.id, JSON.stringify({ eyes: new Date().toISOString() })]);
+      await f.service.load();
+      expect(sees('eyes')).toBe(false);
+      await f.service.save({ label: 'Local eyes', kind: 'openai-compatible', auth: 'none', baseUrl: `http://127.0.0.1:${port}/v1`, defaultModel: 'text-only', enabled: true, id: a.id, revision: await revision() });
+      expect(await refusals()).toEqual({});
+      expect(sees('eyes')).toBe(true);
+      // So does testing it.
+      await pool.query(`update core.provider_accounts set model_refusals=$2::jsonb where id=$1`, [a.id, JSON.stringify({ eyes: new Date().toISOString() })]);
+      await f.service.load();
+      await f.service.test(a.id);
+      expect(await refusals()).toEqual({});
+      expect(sees('eyes')).toBe(true);
       // A new endpoint forgets everything learned from the old one.
       refuse = false;
-      await f.service.save({ label: 'Local', kind: 'openai-compatible', auth: 'none', baseUrl: `http://localhost:${port}/v1`, defaultModel: 'text-only', enabled: true, id: a.id, revision: (await pool.query('select revision from core.provider_accounts where id=$1', [a.id])).rows[0].revision });
+      await f.service.save({ label: 'Local', kind: 'openai-compatible', auth: 'none', baseUrl: `http://localhost:${port}/v1`, defaultModel: 'text-only', enabled: true, id: a.id, revision: await revision() });
       expect(await kept()).toEqual({});
     } finally { await new Promise<void>((r, reject) => server.close(e => e ? reject(e) : r())); }
+  });
+  it('the background refresh sweeps a local Ollama for vision models, and only used models elsewhere', async () => {
+    const f = fixture();
+    await pool.query(`insert into core.provider_accounts (id,label,kind,auth,base_url,default_model) values ('sweep-local','L','openai-compatible','none','http://127.0.0.1:11434/v1','qwen3:8b')`);
+    await f.service.initialize();
+    f.listModels.mockImplementation(async () => ({ models: [{ id: 'qwen3:8b', name: 'Q', isDefault: false, vision: false }, { id: 'gemma4:12b', name: 'G', isDefault: false, vision: true }], truncated: false }) as never);
+    f.service.refreshWindows();
+    await vi.waitFor(() => expect(f.service.localVisionModels().filter((m) => m.accountId === 'sweep-local').map((m) => m.model)).toEqual(['gemma4:12b']));
+    const call = f.listModels.mock.calls.find((c) => (c[0] as { baseUrl?: string }).baseUrl === 'http://127.0.0.1:11434/v1');
+    expect((call as unknown[] | undefined)?.[2]).toEqual({ capabilities: true });
+    await pool.query(`delete from core.provider_accounts where id='sweep-local'`);
   });
   it('describes images only with a seeing model on a loopback account that holds no device key', async () => {
     const f = fixture();
     const insert = (id: string, auth: string, baseUrl: string, defaultModel: string, vision: Record<string, string>, secretRef: string | null = null) => pool.query(
       `insert into core.provider_accounts (id,label,kind,auth,base_url,default_model,secret_ref,model_vision) values ($1,$1,'openai-compatible',$2,$3,$4,$5,$6::jsonb)`,
       [id, auth, baseUrl, defaultModel, secretRef, JSON.stringify(vision)]);
-    await insert('vis-local', 'none', 'http://localhost:11434/v1', 'gemma4:12b', { 'gemma4:e4b': 'sees', 'gemma4:12b': 'sees', 'text-only': 'blind', 'gone-blind': 'refused' });
+    await insert('vis-local', 'none', 'http://localhost:11434/v1', 'gemma4:12b', { 'gemma4:e4b': 'sees', 'gemma4:12b': 'sees', 'text-only': 'blind', 'qwen3-vl:235b': 'remote', 'kimi-k2:1t-cloud': 'sees' });
     await insert('vis-lan', 'none', 'http://192.168.1.20:11434/v1', 'llava', { llava: 'sees' });
     await insert('vis-cloud', 'device-key', 'https://ollama.com/v1', 'glm-5.3-flash', { 'glm-5.3-flash': 'sees' }, 'ref');
     await f.service.initialize();
     const local = f.service.localVisionModels().filter((m) => m.accountId.startsWith('vis-'));
-    // The account's default model first; nothing off the machine, nothing blind or refusing.
+    // The account's default model first; nothing off the machine (a cloud model the local Ollama forwards included), nothing blind.
     expect(local.map((m) => [m.accountId, m.model, m.isDefault])).toEqual([
       ['vis-local', 'gemma4:12b', true],
       ['vis-local', 'gemma4:e4b', false],
     ]);
+    // A describer pinned to a cloud model falls through to a local one.
+    const pinned = new ImageDescriber({ models: () => f.service.localVisionModels(), pool: { query: async () => ({ rows: [{ value: { mode: 'ollama', accountId: 'vis-local', model: 'kimi-k2:1t-cloud' } }] }) } as never, log: () => {} });
+    await expect(pinned.available()).resolves.toBe('gemma4:12b');
     await pool.query(`delete from core.provider_accounts where id like 'vis-%'`);
   });
   it('sends a tool-calling turn through the explicitly assigned compatible endpoint', async () => {

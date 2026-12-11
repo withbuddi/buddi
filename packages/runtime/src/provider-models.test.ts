@@ -83,6 +83,21 @@ it('tags what an Ollama host says can think, and leaves other hosts untagged', a
   const used = await listProviderModels(local, transport, { capabilities: false, capabilitiesFor: ['smollm:135m'] });
   expect(used.models.map((m) => m.vision)).toEqual([undefined, false]);
   expect(calls.filter((u) => u.endsWith('/api/show'))).toHaveLength(1);
+  // A cloud model the local Ollama forwards to ollama.com is marked remote:
+  // by what /api/show says, or by its id.
+  const cloud = (async (url: string, init: any) => {
+    if (url.endsWith('/models')) return new Response(JSON.stringify({ data: [{ id: 'qwen3-vl:235b-cloud' }, { id: 'kimi-k2:cloud' }, { id: 'gemma4:12b' }, { id: 'proxied' }] }), { status: 200 });
+    if (url.endsWith('/api/version')) return new Response(JSON.stringify({ version: '0.12.0' }), { status: 200 });
+    if (url.endsWith('/api/show')) {
+      const { model } = JSON.parse(init.body);
+      return new Response(JSON.stringify({ capabilities: ['completion', 'vision'], ...(model === 'proxied' ? { remote_host: 'https://ollama.com:443', remote_model: 'qwen3-vl:235b' } : {}) }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }) as any;
+  const remote = await listProviderModels(local, cloud);
+  expect(remote.models.map((m) => [m.id, m.remote === true])).toEqual([
+    ['qwen3-vl:235b-cloud', true], ['kimi-k2:cloud', true], ['gemma4:12b', false], ['proxied', true],
+  ]);
   // A window refresh lists without the sweep: one request, no /api/show.
   calls.length = 0;
   const bare = await listProviderModels(local, transport, { capabilities: false });

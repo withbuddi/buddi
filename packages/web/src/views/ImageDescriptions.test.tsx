@@ -43,6 +43,16 @@ describe('image descriptions', () => {
     await waitFor(() => expect(screen.getByText('Qwen3.5-2B')).toBeInTheDocument());
   });
 
+  it('a pinned model that is not a local one (gone, or a cloud model) shows as not on this computer, and is not offered', async () => {
+    vi.mocked(api.vision).mockResolvedValue(view({ setting: { mode: 'ollama', accountId: 'ollama-local', model: 'qwen3-vl:235b-cloud' } }));
+    render(<ImageDescriptions />);
+    const select = await screen.findByLabelText('Describer');
+    const texts = [...(select as HTMLSelectElement).options].map((o) => o.text);
+    expect(texts).toContain('qwen3-vl:235b-cloud (not on this computer: automatic is used)');
+    expect((select as HTMLSelectElement).value).toBe('ollama:ollama-local:qwen3-vl:235b-cloud');
+    expect(texts.filter((t) => t.includes('(Ollama ·'))).toEqual(['gemma4:12b (Ollama · Ollama Local)']);
+  });
+
   it('round-trips an Ollama choice through the select value, model names with colons included', () => {
     const pinned = { mode: 'ollama' as const, accountId: 'ollama-local', model: 'gemma4:12b' };
     expect(describerSetting(describerValue(pinned))).toEqual(pinned);

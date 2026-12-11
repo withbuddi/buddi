@@ -15,6 +15,12 @@ export interface AccountModel {
    * sent an image as if there were none, so this is the one way to know.
    */
   vision?: boolean;
+  /**
+   * The model does not run on the host that listed it: Ollama forwards a
+   * cloud model (`remote_host`/`remote_model` in `/api/show`, an id ending
+   * `-cloud` or `:cloud`) to ollama.com. Set only when true.
+   */
+  remote?: boolean;
   /** The host's own number for this model's window, when it says (Anthropic, the ChatGPT backend, OpenRouter, vLLM do). */
   contextWindow?: number;
   /** The host says this is an image model, not one to chat with. Only known for hosts that say (mlxh, once loaded). */
@@ -155,12 +161,22 @@ async function withCapabilities(
       const data = await response.json();
       const capabilities = Array.isArray(data?.capabilities) ? (data.capabilities as unknown[]) : null;
       if (!capabilities) return model;
-      return { ...model, thinks: capabilities.includes('thinking'), vision: capabilities.includes('vision') };
+      const remote = isCloudModelId(model.id) || nonEmpty(data?.remote_host) || nonEmpty(data?.remote_model);
+      return { ...model, thinks: capabilities.includes('thinking'), vision: capabilities.includes('vision'), ...(remote ? { remote: true } : {}) };
     } catch {
       return model;
     }
   }));
   return tagged;
+}
+
+/** An Ollama model id that names a cloud model ("gpt-oss:120b-cloud", "kimi-k2:cloud"): it runs on ollama.com, not here. */
+export function isCloudModelId(id: string): boolean {
+  return /[-:]cloud$/i.test(id.trim());
+}
+
+function nonEmpty(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
 }
 
 /** Does `GET /api/version` answer the way Ollama does? Anything else is not Ollama. */

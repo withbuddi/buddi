@@ -6,7 +6,7 @@ import {
   type AgentCatalog, type AgentFrontmatter, type BuddiHost,
   type LoadAgentCatalogOptions, type ProviderAccount, type ProviderAccountsAccess, type ProviderRef, type ResolvedProvider, type Vault,
 } from '@buddi/core';
-import { ProviderError, contextWindowInfo, createProvider, providerCapabilities, listProviderModels, readAnthropicTokens, reportedContextWindow, readCodexTokens, type AccountModels, type CompletionResponse, type ListModelsOptions, type OllamaConnectProtocol, type RuntimeProvider } from '@buddi/runtime';
+import { ProviderError, contextWindowInfo, isCloudModelId, createProvider, providerCapabilities, listProviderModels, readAnthropicTokens, reportedContextWindow, readCodexTokens, type AccountModel, type AccountModels, type CompletionResponse, type ListModelsOptions, type OllamaConnectProtocol, type RuntimeProvider } from '@buddi/runtime';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { providerDiagnostic, type DiagnosticContext, type ProviderDiagnostic } from './provider-diagnostics.js';
@@ -27,17 +27,29 @@ function diagnosticContext(row: Pick<ProviderAccount, 'kind' | 'baseUrl' | 'labe
   return { provider, gemini };
 }
 
-type Row = ProviderAccount & { secretRef: string | null; legacyEnv: string | null; deleting: boolean; reportedContextWindows: Record<string, unknown> | null; mlxhPromptLimit: number | null; modelVision: Record<string, unknown> | null };
+type Row = ProviderAccount & { secretRef: string | null; legacyEnv: string | null; deleting: boolean; reportedContextWindows: Record<string, unknown> | null; mlxhPromptLimit: number | null; modelVision: Record<string, unknown> | null; modelRefusals: Record<string, unknown> | null };
 /** At most this many models' windows are kept per account. */
 const REPORTED_WINDOWS_MAX = 1000;
 
 /**
- * Whether one of an account's models takes images, as last learned: the
- * host said so (`sees`, `blind`: Ollama's `vision` capability), or the model
- * turned an image down in a run (`refused`). A refusal outlasts what the
- * host says, until the account's endpoint changes.
+ * Whether one of an account's models takes images, as the host last said
+ * (Ollama's `vision` capability): `sees`, `blind`, or `remote` (it sees, but
+ * Ollama forwards it to its cloud, so an image sent to it leaves the
+ * machine). A model that turned an image down in a run is kept apart
+ * (`model_refusals`, `refusedRecently`).
  */
-export type ModelVision = 'sees' | 'blind' | 'refused';
+export type ModelVision = 'sees' | 'blind' | 'remote';
+
+/** How long a model that turned an image down is sent none, unless the owner saves or tests its account first. */
+export const REFUSAL_TTL_MS = 7 * 24 * 60 * 60_000;
+
+/** Whether a kept refusal map says this model turned an image down within `REFUSAL_TTL_MS` of `now`. */
+export function refusedRecently(map: Record<string, unknown> | null | undefined, model: string, now = Date.now()): boolean {
+  const at = map?.[model];
+  if (typeof at !== 'string') return false;
+  const when = Date.parse(at);
+  return Number.isFinite(when) && now - when < REFUSAL_TTL_MS;
+}
 
 /** A model on this machine that can look at a picture (`localVisionModels`). */
 export interface LocalVisionModel {
@@ -52,7 +64,7 @@ export interface LocalVisionModel {
 /** What a kept map says of one model, or undefined when nothing was learned. */
 export function modelVisionOf(map: Record<string, unknown> | null | undefined, model: string): ModelVision | undefined {
   const value = map?.[model];
-  return value === 'sees' || value === 'blind' || value === 'refused' ? value : undefined;
+  return value === 'sees' || value === 'blind' || value === 'remote' ? value : undefined;
 }
 
 /** Where the window shown for an account's default model came from. */
@@ -78,7 +90,7 @@ type TestResult = ProviderDiagnostic & {
 /** The one prompt a connection test sends: short, fixed, no conversation, no tools. */
 export const READY_PROMPT = 'Reply with the single word: ready';
 const columns = `id, label, kind, auth, base_url as "baseUrl", default_model as "defaultModel",
-  context_window_tokens as "contextWindowTokens", reported_context_windows as "reportedContextWindows", mlxh_prompt_limit as "mlxhPromptLimit", model_vision as "modelVision",
+  context_window_tokens as "contextWindowTokens", reported_context_windows as "reportedContextWindows", mlxh_prompt_limit as "mlxhPromptLimit", model_vision as "modelVision", model_refusals as "modelRefusals",
   enabled, deleting, revision, secret_ref as "secretRef", legacy_env as "legacyEnv"`;
 const saveSchema = z.object({
   id: z.string().min(1).max(100).optional(), revision: z.number().int().positive().optional(),
@@ -324,7 +336,7 @@ export class ProviderAccounts {
       anthropicOAuthEnabled: this.anthropicOAuthEnabled,
       // The Gemini preset's address and key page, as data: the bundle names no host.
       gemini: { baseUrl: GEMINI_BASE_URL, keyUrl: GEMINI_KEY_URL },
-      accounts: [...this.#rows.values()].map(({ secretRef: _secret, legacyEnv: _env, deleting, reportedContextWindows, mlxhPromptLimit, modelVision: _vision, ...row }) => {
+      accounts: [...this.#rows.values()].map(({ secretRef: _secret, legacyEnv: _env, deleting, reportedContextWindows, mlxhPromptLimit, modelVision: _vision, modelRefusals: _refusals, ...row }) => {
         // The provider's own number for the default model when its model list
         // said one, else what the runtime would assume from the name, so the
         // field can show it as a placeholder instead of a blank.
@@ -432,10 +444,10 @@ export class ProviderAccounts {
     this.#modelLists.delete(id);
     // No listing started before this may publish after it.
     this.#published.set(id, ++this.#tickets);
-    await this.deps.pool.query(`update core.provider_accounts set reported_context_windows='{}'::jsonb, mlxh_prompt_limit=null, model_vision='{}'::jsonb where id=$1`, [id]);
+    await this.deps.pool.query(`update core.provider_accounts set reported_context_windows='{}'::jsonb, mlxh_prompt_limit=null, model_vision='{}'::jsonb, model_refusals='{}'::jsonb where id=$1`, [id]);
     const live = this.#rows.get(id);
     if (!live) return;
-    this.#rows.set(id, { ...live, reportedContextWindows: {}, mlxhPromptLimit: null, modelVision: {} });
+    this.#rows.set(id, { ...live, reportedContextWindows: {}, mlxhPromptLimit: null, modelVision: {}, modelRefusals: {} });
     if (this.#refreshWindows && this.#reportsWindows(live)) void this.#windowsOnly(live).catch(() => {});
   }
 
@@ -451,9 +463,12 @@ export class ProviderAccounts {
   }
 
   /**
-   * A full listing for the windows alone: no capability sweep (that is the
-   * picker's, a request per model on an Ollama host), nothing cached for the
-   * picker, one at a time per account version.
+   * A full listing for the windows alone, nothing cached for the picker, one
+   * at a time per account version. The capability sweep (a request per model
+   * on an Ollama host) is the picker's, except on an Ollama on this machine,
+   * where it is cheap and is how an installed vision model no agent uses is
+   * found for describing images; elsewhere only the models agents use are
+   * asked.
    */
   #windowsOnly(seen: Row): Promise<void> {
     const key = `${seen.id}:${seen.revision}`;
@@ -466,7 +481,8 @@ export class ProviderAccounts {
       // No sweep of every model, but the ones agents use are asked whether
       // they take images: Ollama ignores an image a text-only model is sent.
       const used = [...new Set([row.defaultModel, ...[...this.#bindings.values()].filter((b) => b.accountId === row.id).map((b) => b.model)])];
-      const listed = await this.#list(row, { capabilities: false, capabilitiesFor: used });
+      const sweep = row.auth !== 'device-key' && isLocalAccount(row);
+      const listed = await this.#list(row, sweep ? { capabilities: true } : { capabilities: false, capabilitiesFor: used });
       if (this.#claim(row.id, ticket)) await this.#publishWindows(row.id, ticket, row.revision, listed, true);
     })().finally(() => { this.#windowRefreshes.delete(key); });
     this.#windowRefreshes.set(key, pending);
@@ -491,8 +507,11 @@ export class ProviderAccounts {
       const current = await this.#row(id);
       if (current.revision !== revision || !current.enabled || current.deleting) return;
       await this.#rememberWindows(current, listed, replace);
+      const said = (m: AccountModel): ModelVision => (!m.vision ? 'blind' : m.remote || isCloudModelId(m.id) ? 'remote' : 'sees');
       await this.#rememberVision(id, revision, Object.fromEntries(listed.windows.models
-        .filter((m) => typeof m.vision === 'boolean').map((m) => [m.id, m.vision ? 'sees' : 'blind'] as const)));
+        .filter((m) => typeof m.vision === 'boolean').map((m) => [m.id, said(m)] as const)),
+      // A full listing says which models are there at all: one gone from it is forgotten.
+      replace && !listed.windows.truncated ? new Set(listed.windows.models.map((m) => m.id)) : undefined);
     }).catch(() => {});
     this.#windowWrites.set(id, next);
     return next;
@@ -573,22 +592,22 @@ export class ProviderAccounts {
   }
 
   /**
-   * Keep what was learned about models taking images, merged over what was
-   * kept: a refusal is not overwritten by the host's word. Only onto the
-   * account version it was learned for. Failures are silent: the provider's
-   * row answers meanwhile.
+   * Keep what the host said about models taking images, merged over what was
+   * kept; with `listed` (a full listing's model ids), a model no longer there
+   * is dropped, so a model removed from Ollama is not offered to describe.
+   * Only onto the account version it was learned for. Failures are silent:
+   * the provider's row answers meanwhile.
    */
-  async #rememberVision(id: string, revision: number, learned: Record<string, ModelVision>): Promise<void> {
-    if (Object.keys(learned).length === 0) return;
+  async #rememberVision(id: string, revision: number, learned: Record<string, ModelVision>, listed?: ReadonlySet<string>): Promise<void> {
+    if (Object.keys(learned).length === 0 && !listed) return;
     const live = this.#rows.get(id);
     const before = live?.modelVision ?? {};
     const merged: Record<string, ModelVision> = {};
     for (const model of Object.keys(before)) {
       const kept = modelVisionOf(before, model);
-      if (kept) merged[model] = kept;
+      if (kept && (!listed || listed.has(model))) merged[model] = kept;
     }
     for (const [model, value] of Object.entries(learned)) {
-      if (merged[model] === 'refused' && value !== 'refused') continue;
       delete merged[model];
       merged[model] = value;
     }
@@ -603,17 +622,38 @@ export class ProviderAccounts {
   }
 
   /**
+   * A model turned an image down in a run: for `REFUSAL_TTL_MS` (or until the
+   * owner saves or tests the account) it is sent none, whatever the host says.
+   */
+  async #rememberRefusal(id: string, revision: number, model: string): Promise<void> {
+    const { rows } = await this.deps.pool.query(
+      `update core.provider_accounts set model_refusals = model_refusals || jsonb_build_object($2::text, $3::text)
+        where id=$1 and revision=$4 and not deleting returning model_refusals as "modelRefusals"`,
+      [id, model, new Date().toISOString(), revision]);
+    const current = this.#rows.get(id);
+    if (rows[0] && current && current.revision === revision) this.#rows.set(id, { ...current, modelRefusals: rows[0].modelRefusals });
+  }
+
+  /** The owner saved or tested the account: a refusal learned before is tried again. */
+  async #forgetRefusals(id: string): Promise<void> {
+    await this.deps.pool.query(`update core.provider_accounts set model_refusals='{}'::jsonb where id=$1 and model_refusals <> '{}'::jsonb`, [id]);
+    const current = this.#rows.get(id);
+    if (current) this.#rows.set(id, { ...current, modelRefusals: {} });
+  }
+
+  /**
    * The models that can describe an image on this machine: every model the
-   * host said `sees`, on an enabled account whose address is loopback and
-   * that holds no device key (Ollama Cloud tags `vision` too, and its ids
-   * carry no ":cloud"). An image sent to one never leaves the machine. The
-   * account's own default model first.
+   * host said `sees` (not `remote`: a cloud model the local Ollama forwards
+   * to ollama.com, nor any id ending `-cloud`/`:cloud`), on an enabled
+   * account whose address is loopback and that holds no device key (Ollama
+   * Cloud tags `vision` too, and its ids carry no ":cloud"). An image sent to
+   * one never leaves the machine. The account's own default model first.
    */
   localVisionModels(): LocalVisionModel[] {
     const out: LocalVisionModel[] = [];
     for (const row of this.#rows.values()) {
       if (!row.enabled || row.deleting || row.auth === 'device-key' || !isLocalAccount(row)) continue;
-      const models = Object.keys(row.modelVision ?? {}).filter((model) => modelVisionOf(row.modelVision, model) === 'sees');
+      const models = Object.keys(row.modelVision ?? {}).filter((model) => modelVisionOf(row.modelVision, model) === 'sees' && !isCloudModelId(model));
       models.sort((a, b) => Number(b === row.defaultModel) - Number(a === row.defaultModel));
       for (const model of models) out.push({ accountId: row.id, label: row.label, baseUrl: row.baseUrl, model, isDefault: model === row.defaultModel });
     }
@@ -721,6 +761,7 @@ export class ProviderAccounts {
     this.#modelLists.delete(id);
     // An edited account (a new key, a paid plan) starts with a clean slate.
     if (old) await clearLimit(this.deps.pool, id).catch(() => {});
+    if (old) await this.deps.pool.query(`update core.provider_accounts set model_refusals='{}'::jsonb where id=$1`, [id]).catch(() => {});
     await this.load();
     // A new account, key or address is another endpoint.
     if (!old || input.secret || old.baseUrl !== baseUrl) await this.#endpointChanged(id);
@@ -814,10 +855,10 @@ export class ProviderAccounts {
     // parallel tool calls, usage reported, no native search, no documents.
     const row = providerCapabilities(accountProtocol(snapshot.kind));
     // What this model was learned to do overrides the row: a model the host
-    // says is blind, or that turned an image down before, is sent none.
-    const vision = modelVisionOf(snapshot.modelVision, ref.model);
+    // says is blind, or that turned an image down lately, is sent none.
+    const blind = modelVisionOf(snapshot.modelVision, ref.model) === 'blind' || refusedRecently(snapshot.modelRefusals, ref.model);
     // Never the other way: the row is what the wire can carry.
-    const capabilities = vision === 'blind' || vision === 'refused' ? { ...row, multimodalImage: false } : row;
+    const capabilities = blind ? { ...row, multimodalImage: false } : row;
     return {
       capabilities,
       complete: async request => {
@@ -845,7 +886,7 @@ export class ProviderAccounts {
           // Remembered, so the next run sends this model no image at all
           // instead of spending a request to learn it again.
           if (error instanceof ProviderError && error.reason === 'images-unsupported') {
-            await this.#rememberVision(id, row.revision, { [ref.model]: 'refused' }).catch(() => {});
+            await this.#rememberRefusal(id, row.revision, ref.model).catch(() => {});
           }
           throw error;
         }
@@ -867,6 +908,8 @@ export class ProviderAccounts {
       if (recent && options.reuseWithinMs && this.#testedRevision.get(id) === row.revision
         && (options.now ?? Date.now()) - Date.parse(recent.checkedAt) < options.reuseWithinMs) return recent;
       if (row.kind === 'codex') throw new ProviderAccountError(400, 'A ChatGPT subscription has no output-token cap for a connection test. Connect and send a test chat instead.');
+      // The owner is checking the account again: a model that turned an image down is tried again too.
+      await this.#forgetRefusals(id).catch(() => {});
       let result: Omit<TestResult, 'checkedAt'>;
       let secret: string | null = null;
       const billing = testBilling(row);

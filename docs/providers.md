@@ -26,7 +26,10 @@ Supported connections:
   events record it once, as `run.images-refused`.
 - **Describing images for a model that cannot see.** When the owner has a
   vision model in Ollama on this machine (an account whose address is loopback
-  and that holds no device key, and a model Ollama tags `vision`), an image
+  and that holds no device key, and a model Ollama tags `vision` that runs
+  there: never a cloud model the local Ollama forwards to ollama.com, one whose
+  `/api/show` names a `remote_host` or whose id ends `-cloud`/`:cloud`, even
+  when pinned; the request follows no redirect), an image
   sent to an agent whose model cannot see goes with a one-line caption by that
   model, in the owner's language, above the text a reader plugin found
   (fenced, capped at 300 characters, "may be wrong in details"). The model is
@@ -43,7 +46,11 @@ Supported connections:
   line. Captions are made once per image (sha256, model, language) and
   kept in `core.image_captions`; one request waits at most 10 seconds for all
   its captions, and an image whose caption is not ready goes without one this
-  turn. A describer that fails or takes over 30 seconds is left alone for 3
+  turn. Captions and `look` questions go to the describer one at a time; one
+  whose request's 10 seconds are spent before its turn is not asked for. A
+  background refresh asks a local Ollama about every installed model, so a
+  vision model no agent uses is found without opening the picker, and a model
+  removed from Ollama is no longer offered. A describer that fails or takes over 30 seconds is left alone for 3
   minutes: the note then says "no description: describer unavailable", and
   nothing is downloaded instead. Such a model is also given the core tool
   `look(artifact_id, question)` while the conversation holds an image: one of

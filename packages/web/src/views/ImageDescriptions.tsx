@@ -44,7 +44,8 @@ export function ImageDescriptions(): JSX.Element | null {
       .finally(() => { setBusy(false); });
   };
   const { options, inUse, reader } = data;
-  // A pinned Ollama model that is gone still shows, so the select says what is kept.
+  // A pinned Ollama model that is gone, or no longer on this computer (a cloud
+  // model), still shows, so the select says what is kept; automatic answers meanwhile.
   const pinnedGone = data.setting.mode === 'ollama' && !options.ollama.some((m) => describerValue({ mode: 'ollama', accountId: m.accountId, model: m.model }) === describerValue(data.setting));
   return (
     <Section title="Images for models that can't see" panel>
@@ -62,7 +63,7 @@ export function ImageDescriptions(): JSX.Element | null {
               </option>
             ))}
             {pinnedGone && data.setting.mode === 'ollama' ? (
-              <option value={describerValue(data.setting)}>{data.setting.model} (no longer in Ollama)</option>
+              <option value={describerValue(data.setting)}>{data.setting.model} (not on this computer: automatic is used)</option>
             ) : null}
             {options.plugin ? <option value="plugin">{options.plugin.engine} (download)</option> : null}
             <option value="off">Off</option>
