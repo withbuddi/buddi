@@ -119,6 +119,34 @@ describe('the describer — the breaker', () => {
   });
 });
 
+describe('captions — one at a time, within the budget', () => {
+  it('makes captions one after another, each limit counted from its turn, and skips those past the budget', async () => {
+    let running = 0;
+    let most = 0;
+    const caption = vi.fn(async () => {
+      running++; most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      running--;
+      return 'A picture.';
+    });
+    // Each caption takes 30 ms of a 40 ms limit: counted from dispatch, none times out waiting in the queue.
+    const d = new ImageDescriber({ models: () => [local], backend: backend(caption), captionLimitMs: 40, log: () => {} });
+    const far = Date.now() + 10_000;
+    const captions = await Promise.all(['s1', 's2', 's3'].map((sha) => d.caption(sha, png, far)));
+    expect(captions).toEqual(Array(3).fill({ text: 'A picture.', engine: 'gemma4:12b' }));
+    expect(most).toBe(1);
+    await expect(d.available()).resolves.toBe('gemma4:12b');
+    // A request whose budget runs out while it waits in the queue: the rest are not asked at all.
+    caption.mockClear();
+    const soon = Date.now() + 40;
+    const late = await Promise.all(['t1', 't2', 't3', 't4'].map((sha) => d.caption(sha, png, soon)));
+    expect(late.filter((c) => c === undefined).length).toBeGreaterThanOrEqual(2);
+    await vi.waitFor(() => expect(running).toBe(0));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(caption.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+});
+
 describe('look — one at a time', () => {
   it('queues questions so the describer answers one image at a time', async () => {
     let running = 0;
@@ -148,6 +176,24 @@ describe('the Ollama describer', () => {
     expect(body.messages[0].content).toContain('written in French');
     expect(body.messages[0].images).toEqual([Buffer.from('png bytes').toString('base64')]);
     expect(b.revision).toBe('ollama/gemma4:12b/fr');
+    // The image goes to this address only: a redirect is an error, not followed.
+    expect(init!.redirect).toBe('error');
+  });
+
+  it('does not follow a redirect off the machine', async () => {
+    let elsewhere = 0;
+    const target = createServer((_req, res) => { elsewhere++; res.end(JSON.stringify({ message: { content: 'seen' } })); });
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const redirecting = createServer((_req, res) => { res.statusCode = 307; res.setHeader('location', `http://127.0.0.1:${(target.address() as { port: number }).port}/api/chat`); res.end(); });
+    await new Promise<void>((resolve) => redirecting.listen(0, '127.0.0.1', resolve));
+    try {
+      const b = ollamaDescriber({ ...local, baseUrl: `http://127.0.0.1:${(redirecting.address() as { port: number }).port}/v1` }, 'en');
+      await expect(b.caption(png, 'English', new AbortController().signal)).rejects.toThrow();
+      expect(elsewhere).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => redirecting.close(() => resolve()));
+      await new Promise<void>((resolve) => target.close(() => resolve()));
+    }
   });
 });
 

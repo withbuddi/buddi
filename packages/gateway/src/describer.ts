@@ -17,7 +17,10 @@
  *   A pinned choice that is gone falls back to automatic.
  * - **Local only.** An Ollama model is used only on an account whose address
  *   is loopback and that holds no device key (`localVisionModels`), and only
- *   one the host said `sees`. A plugin's describer runs on this machine.
+ *   one the host said `sees`: never a cloud model the local Ollama forwards
+ *   to ollama.com, pinned or not (a pinned one falls through to automatic).
+ *   The request is not let follow a redirect. A plugin's describer runs on
+ *   this machine.
  * - **Waiting on the owner.** A plugin describer whose model waits on a
  *   download card answers `pending`: captions are skipped (not a failure,
  *   so no breaker), and `look` says the describer is being set up.
@@ -29,7 +32,10 @@
  * - **The breaker.** A describer that failed or ran out of time is not asked
  *   again for a few minutes: notes say "describer unavailable", `look` answers
  *   in one sentence, and nothing falls through to a download.
- * - **One at a time.** `look` questions are queued: one model, one image.
+ * - **One at a time.** Captions and `look` questions share one queue: one
+ *   model, one image. A caption's time limit starts when it leaves the queue,
+ *   and one whose request's budget is spent by then is not made at all (the
+ *   next turn asks again).
  */
 import { totalmem } from 'node:os';
 import { activeVisionDescriber, getOwnerProfile, languageTag, type CoreVisionDescriber, type VisionDescribeFacts, type VisionQuestion } from '@buddi/core';
@@ -158,6 +164,9 @@ export function ollamaDescriber(choice: Pick<LocalVisionModel, 'baseUrl' | 'mode
         messages: [{ role: 'user', content, images: [Buffer.from(bytes).toString('base64')] }],
       }),
       signal,
+      // The image goes to this address and nowhere else: a redirect (to a
+      // cloud host, say) is an error, not followed.
+      redirect: 'error',
     });
     const body = await response.json().catch(() => null) as { message?: { content?: unknown }; error?: unknown } | null;
     if (!response.ok || !body || typeof body.message?.content !== 'string') {
@@ -218,6 +227,8 @@ export interface DescribeAsked { conversationId?: string; agentId?: string }
 
 /** What a caption came to inside: the text, a failure (null), or a model waiting on the owner. */
 const PENDING = Symbol('pending');
+/** A caption not made: its request's budget was spent before its turn in the queue. */
+const SKIPPED = Symbol('skipped');
 
 /** The process's describer: the choice, the captions, the breaker and the queue. */
 export class ImageDescriber {
@@ -225,7 +236,7 @@ export class ImageDescriber {
   readonly #now: () => number;
   readonly #log: (line: string) => void;
   readonly #memory = new Map<string, string>();
-  readonly #inFlight = new Map<string, Promise<string | null | typeof PENDING>>();
+  readonly #inFlight = new Map<string, Promise<string | null | typeof PENDING | typeof SKIPPED>>();
   /** engine -> until when it is left alone. */
   readonly #resting = new Map<string, number>();
   #queue: Promise<unknown> = Promise.resolve();
@@ -345,7 +356,13 @@ export class ImageDescriber {
     if (this.#isResting(backend.engine)) return { unavailable: true, engine: backend.engine };
     let making = this.#inFlight.get(key);
     if (!making) {
-      making = this.#make(key, sha256, backend, image, language);
+      // In the one queue: past the budget, or with the describer resting by
+      // then, the caption is not asked for.
+      making = this.#enqueue(async () => {
+        if (this.#now() >= deadline) return SKIPPED;
+        if (this.#isResting(backend.engine)) return null;
+        return this.#make(key, sha256, backend, image, language);
+      });
       this.#inFlight.set(key, making);
       void making.finally(() => this.#inFlight.delete(key));
     }
@@ -356,7 +373,7 @@ export class ImageDescriber {
       ? 'late' as const
       : await Promise.race([making, new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), left); })]);
     if (timer) clearTimeout(timer);
-    if (answer === 'late' || answer === PENDING) return undefined;
+    if (answer === 'late' || answer === PENDING || answer === SKIPPED) return undefined;
     if (answer === null) return { unavailable: true, engine: backend.engine };
     return described(answer);
   }
@@ -421,7 +438,12 @@ export class ImageDescriber {
    * fails now; pending while its model waits on the owner.
    */
   async ask(image: { bytes: Uint8Array; mime: string }, question: string, ocrText = '', asked: DescribeAsked = {}): Promise<LookAnswer> {
-    const run = this.#queue.then(() => this.#askNow(image, { question, ocrText, prompt: lookPrompt(question, ocrText) }, asked));
+    return this.#enqueue(() => this.#askNow(image, { question, ocrText, prompt: lookPrompt(question, ocrText) }, asked));
+  }
+
+  /** Run after everything queued before it: the describer answers one image at a time. */
+  #enqueue<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.#queue.then(job);
     this.#queue = run.catch(() => undefined);
     return run;
   }
