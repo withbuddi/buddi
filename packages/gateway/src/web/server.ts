@@ -42,6 +42,8 @@
  * page on another origin gets no preflight and no permission.
  */
 import { runningAgentRuns } from '@buddi/runtime';
+import { visionSettingsRoute } from './vision-settings.js';
+import { currentImageDescriber } from '../vision.js';
 import { agentMuteRoute, focusRoute, listNotificationsRoute, markSeenRoute, notificationSettingsRoute, presenceRoute, testChannelRoute } from './notifications.js';
 import { catalogSkillLookup, discardProposalFromWeb, keepAllProposalsFromWeb, keepProposalFromWeb, readProposals, registryChangeLookup } from './proposals.js';
 import { latestDigest, readDigestSchedule, setDigestSchedule } from '../agents/learning-digest.js';
@@ -2413,6 +2415,9 @@ export function createWebApp(deps: WebServerDeps): Server {
         // The local-model engine and shared models (host API 1.32): Settings → System.
         case '/api/runtimes':
           return reply(res, runtimesView());
+        // Images for models that can't see (BD-157): Settings → Model accounts.
+        case '/api/vision':
+          return reply(res, await visionSettingsRoute(currentImageDescriber(), 'GET'));
         case '/api/recovery':
           return sendJson(res, 200, await readRecoveryView({ pool: deps.pool, env: deps.env ?? process.env }, deps.ctx.ownerId));
         /*
@@ -3049,7 +3054,7 @@ export function createWebApp(deps: WebServerDeps): Server {
         }
         return sendJson(res, 200, parsed.value);
       }
-      const puttable = ['/api/backups/schedule', '/api/backups/passphrase', '/api/version/check', '/api/tailscale', '/api/access/tailscale', '/api/access/cloudflare-access', '/api/notifications/settings', '/api/notifications/focus'];
+      const puttable = ['/api/backups/schedule', '/api/backups/passphrase', '/api/version/check', '/api/tailscale', '/api/access/tailscale', '/api/access/cloudflare-access', '/api/notifications/settings', '/api/notifications/focus', '/api/vision'];
       if (!puttable.includes(path)) return sendEmpty(res, 405);
       let put: Record<string, unknown>;
       try {
@@ -3111,6 +3116,7 @@ export function createWebApp(deps: WebServerDeps): Server {
         return sendJson(res, 200, await tailscaleView(req, session));
       }
       if (path === '/api/version/check') return reply(res, await versionCheckRoute(versionDeps(), 'PUT', put));
+      if (path === '/api/vision') return reply(res, await visionSettingsRoute(currentImageDescriber(), 'PUT', put));
       if (path === '/api/notifications/settings') return reply(res, await notificationSettingsRoute(deps.pool, 'PUT', put));
       if (path === '/api/notifications/focus') return reply(res, await focusRoute(deps.pool, { now: deps.now, timezone: deps.timezone }, 'PUT', put));
       return reply(res, path === '/api/backups/schedule'

@@ -21,6 +21,7 @@ vi.mock('../api', async (importOriginal) => {
       secrets: vi.fn(),
       secretUses: vi.fn(async () => ({ uses: [] })),
       secretsAct: vi.fn(),
+      vision: vi.fn(() => new Promise(() => {})),
       providerAccounts: vi.fn(async () => ({
         vault: { kind: 'file', locked: false, advice: '' },
         accounts: [{ id: 'acct-claude', label: 'Claude', kind: 'anthropic', auth: 'api-key' }],

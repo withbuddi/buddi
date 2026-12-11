@@ -19,6 +19,8 @@ export function FileTile({
   onRemove,
   size = 'md',
   detail,
+  note,
+  noteTitle,
 }: {
   name: string;
   mime: string;
@@ -32,9 +34,12 @@ export function FileTile({
   size?: 'sm' | 'md';
   /** What the second line says instead of the family and size ("312 lines · 14 KB" for a long paste). */
   detail?: string | undefined;
+  /** A few words after the family and size ("read as text"); `noteTitle` says them in full on hover. */
+  note?: string | undefined;
+  noteTitle?: string | undefined;
 }): JSX.Element {
   const family = familyOf(mime, name);
-  const meta = detail ?? [FAMILY_LABEL[family], formatBytes(sizeBytes)].filter(Boolean).join(' · ');
+  const meta = detail ?? [FAMILY_LABEL[family], formatBytes(sizeBytes), note].filter(Boolean).join(' · ');
   const body = (
     <>
       <span className="wb-file-visual" data-family={family}>
@@ -42,7 +47,7 @@ export function FileTile({
       </span>
       <span className="wb-file-text">
         <span className="wb-file-name" title={name}>{name}</span>
-        <span className="wb-file-meta">
+        <span className="wb-file-meta" title={state === undefined || state === 'ready' ? noteTitle : undefined}>
           {state === 'uploading' ? 'Uploading…' : state === 'failed' ? 'Upload failed' : meta}
         </span>
       </span>

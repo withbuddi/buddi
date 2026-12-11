@@ -17,6 +17,7 @@
  * agent's own thread, `@handle` borrows one for a single message, and two
  * agents never share a history.
  */
+import { describeImage, readImage } from '../vision.js';
 import {
   CLI_SURFACE,
   renderOffers,
@@ -1155,7 +1156,7 @@ export class ChatSession {
       ...(turn.resume ? { resume: turn.resume } : {}),
       ...(turn.attachments ? { attachments: turn.attachments } : {}),
       ...(deps.memoryPreamble ? { memoryPreamble: deps.memoryPreamble } : {}),
-      ...(deps.artifacts ? { loadArtifact: (id: string) => deps.artifacts!.load(id) } : {}),
+      ...(deps.artifacts ? { loadArtifact: (id: string) => deps.artifacts!.load(id), readImage, describeImage } : {}),
       onToolCall: (name) => {
         tools++;
         spinner.noteToolCall(name);

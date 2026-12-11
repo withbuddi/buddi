@@ -89,7 +89,15 @@ export type ChatBlock =
       /** A document tool's call that saved no file — the agent checking its own work: no tab, the row is all. */
       rowOnly?: true;
     }
-  | { type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null }
+  | {
+      type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null;
+      /** The model could not see this image and was sent the text a reader found in it: the reader's engine. */
+      readAs?: string;
+      /** And a describer's one-line caption of it: the describer ("gemma4:12b"). */
+      describedBy?: string;
+      /** The plain line under the image: "described by gemma4:12b (Ollama, on this Mac) · text by PaddleOCR". */
+      source?: string;
+    }
   | { type: 'thinking'; text: string }
   /** A gated action the owner decided, come back into the thread as its result. */
   | { type: 'approval_result'; actionId: string; name: string; state: string; output: unknown };
@@ -287,6 +295,14 @@ export interface ChatConversation {
    * same rows the colleague's own thread shows: deciding one here decides it.
    */
   delegatedApprovals?: DelegatedApproval[];
+  /** Approvals buddi raised here outside any tool call (a reader's model download). */
+  raisedApprovals?: RaisedApproval[];
+}
+
+/** An approval raised in this conversation by buddi itself, not by a call: no Canvas tab holds it. */
+export interface RaisedApproval {
+  approvalId: string;
+  tool: string;
 }
 
 /** A colleague's approval, shown where the owner is. */

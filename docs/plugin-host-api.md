@@ -76,7 +76,7 @@ Core itself runs plugins on `CoreToolContext`, `CoreSourceContext` and
 `CoreSentinelContext`, which `/plugin` never exports; tests import
 `@buddi/core/testing`.
 
-A manifest may carry a `register({ version, plugin, dir, channels? })` hook. It runs once
+A manifest may carry a `register({ version, plugin, dir, channels?, vision? })` hook. It runs once
 at `register()`, for a plugin that fixes something before any context exists;
 `dir.legacyPath` names `<data>/<plugin>`, which browser and host used before
 the host gave them a directory.
@@ -84,7 +84,7 @@ the host gave them a directory.
 ## 4. The areas
 
 Seven are always present because they reach nothing beyond the plugin
-itself. Nine must be declared (§5), and one member of an always-present
+itself. Ten must be declared (§5), and one member of an always-present
 area, `owner.notify`, must be declared too.
 
 ### 4.1 Always present
@@ -103,6 +103,7 @@ interface BuddiHost {
   plugins?: PluginsArea;               // 1.18, with `requires`; 1.27, or `optional`
   assets?: AssetsArea;                 // 1.27
   onnx?: OnnxArea; models?: ModelsArea; // 1.32, both with `onnx`
+  vision?: VisionArea;                 // 1.36
 }
 ```
 
@@ -303,6 +304,70 @@ Plugins keep their own download code until they move here.
 An export's read-only host keeps `onnx.state` and `models.state` only. The
 card says "runs local models on buddi's engine, downloaded only when you
 agree".
+
+Since 1.36 `onnx.state()` also says `library` once the engine is ready: the
+absolute path of its shared library (`libonnxruntime.1.dylib`,
+`libonnxruntime.so.1`). A library that carries its own ONNX binding and loads
+the runtime by path (LiteParse reads `ORT_DYLIB_PATH`) then runs on buddi's
+engine instead of fetching a second one.
+
+**vision.** (1.36) Reading images as text for an agent whose model cannot
+see. `ctx.buddi.vision.register({ kind, engine, revision, read(image, buddi)
+}): () => void` adds the plugin's reader, kind `<plugin>.<what>`; like
+`channels`, the area is also on the `register` hook's host, which is where a
+reader is normally registered, and it goes when the plugin does. `engine` is
+what the model and the owner read ("OCRia-nano-1", at most 60 characters);
+`revision` changes whenever the same image could read differently. Both are
+read at every use, so a reader may answer them from getters and switch
+engines, say from a fallback to its own model once that model is in place.
+
+Core calls `read({ bytes, mime, filename? }, buddi)` when an image the owner
+attached goes to a model that takes none: the provider's row says so, the
+host said the model has no `vision` (Ollama), or the model turned an image
+down in the last seven days (both kept per account and model; saving or
+testing the account clears a refusal). Never for a tool's picture.
+`buddi` is the plugin's host bound to the conversation and agent that asked,
+so a model card raised in `read` lands in that chat. It answers `{ text, engine? }`
+(markdown, empty when nothing was found; `engine` when another engine than
+the reader's own read this image), `{ pending: sentence }` while it
+waits on the owner (the model is told the reader is being set up), or `{
+refused: sentence }`; a throw is a failure. Core keeps text per image by its
+sha256, `engine` and `revision` (in `core.image_texts`, so a restart does not
+read again), never a failure or a pending answer. It gives up on one read after
+30 seconds and on a request's reads after 60 seconds together; a reader that
+throws or uses its whole 30 seconds is not asked again for three minutes. With
+no text the image goes with its caption alone when the describer made one,
+else the way it would have without a reader. The model reads the text capped at 12,000 characters
+and fenced as file content, not the owner's words, after a line saying it is
+OCR of a photo or scan with possible misreads, to quote numbers exactly as
+read, say when one is unclear, and never reconstruct or compute one; the
+transcript keeps the image, and the web chat marks it "read as text". A
+model card raised in `read` shows in that conversation's approval dock, and a
+notification's "See" opens it there (`#/chat/<agent>/<conversation>?approval=<id>`).
+Once the owner says yes, buddi tries the image again every few seconds while
+the download runs (up to 15 minutes) and then carries the conversation on with
+one turn that reads it, so the owner does not send it again; a no, a failure or
+a download that never finishes resumes the agent with the decision as before.
+One reader is used: the
+first registered. The card says "reads the text in images you send to agents
+whose model can't see".
+
+`ctx.buddi.vision.registerDescriber({ kind, engine, revision, caption(image,
+{ language, signal }, buddi), ask(image, { question, ocrText, prompt,
+language, signal }, buddi) }): () => void` adds a describer: a model that
+says what a picture shows. Same rules as a reader (own namespace, engine and
+revision read at every use, both part of the cache key). Each call answers
+`{ text }`, `{ pending: sentence }` while its model waits on the owner (the
+caption is skipped and `look` says the describer is being set up), or `{
+refused }`; a throw rests the describer for three minutes. Core keeps
+captions per image in `core.image_captions` and aborts `signal` at its time
+limit (30 s for a caption, 60 s for a `look` answer): stop the work then,
+killing a child process if there is one. `ask`'s `prompt` already holds the
+question, the text a reader found and the instruction to quote figures from
+it. The gateway picks the describer: the owner's choice in Settings → Model
+accounts, then a local Ollama vision model, then the first plugin describer
+on a machine with at least 8 GB of memory. With no reader installed, the
+caption alone goes to the model.
 
 **plugins** (with `requires`, not a `uses` area). `ctx.buddi.plugins.call(name,
 exportName, args)` (1.18) calls a named read-only export of a plugin this one
@@ -517,7 +582,7 @@ password), the one stated exception to "never held". The product is
 
 The manifest carries `uses: ('http' | 'accounts' | 'files' | 'files:library'
 | 'memory' | 'proposals' | 'schedule' | 'secrets' | 'owner:notify' | 'owner:channel'
-| 'owner:places' | 'assets' | 'onnx')[]`. Because the staged
+| 'owner:places' | 'assets' | 'onnx' | 'vision')[]`. Because the staged
 install screen may not import anything, the same list goes in
 `package.json` as `buddi.uses`; at load the two must match or the plugin
 does not register, as `network` is compared with `buddi.md`.
@@ -530,7 +595,8 @@ model account you pick", "reads every file in your Files library",
 you messages when you are away", "adds a way for buddi to reach you", "reads
 your places (Home, Work…) and their addresses", "keeps small images it
 fetched, like logos", "runs local models on buddi's engine, downloaded only
-when you agree". An area
+when you agree", "reads the text in images you send to agents whose model
+can't see". An area
 not declared is absent from `ctx.buddi`, so a call to it is a type error
 and, at runtime, `undefined`. Adding an area in an upgrade is shown as a
 change on the upgrade card.
@@ -587,7 +653,7 @@ returns plain data.
 
 ## 7. Versioning
 
-`ctx.buddi.version` is `major.minor`; this buddi is `1.35`
+`ctx.buddi.version` is `major.minor`; this buddi is `1.36`
 (`packages/core/src/plugin/version.ts`). A plugin declares the version it was
 built against as `buddi.hostApi` in `package.json` (`"^1.0"`), and one that
 asks for more than this buddi has is refused at stage time with both numbers.
@@ -1038,6 +1104,11 @@ keep its name (no `(vN)` in stored names), and `files.list` takes `latest`
   gateway), for a process a plugin starts; `kind` is `null` where there is none.
 
 An older buddi ignores `composed` and has no `source`.
+
+1.36 adds the `vision` area (§4.2): `uses: ['vision']` gives
+`ctx.buddi.vision.register(reader)` and `registerDescriber(describer)`, on the `register` hook's host too, and
+`onnx.state()` says the engine's `library` path once it is ready. An older
+buddi refuses `vision` in `uses` at staging.
 
 ## 8. End to end
 

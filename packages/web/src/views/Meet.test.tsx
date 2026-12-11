@@ -39,6 +39,7 @@ vi.mock('../api', async (load) => {
       owner: vi.fn(),
       setOwner: vi.fn(),
       providerAccounts: vi.fn(),
+      vision: vi.fn(() => new Promise(() => {})),
       providers: vi.fn(),
       anthropicAccountAction: vi.fn(),
       codexAccountAction: vi.fn(),

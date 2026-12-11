@@ -24,6 +24,41 @@ Supported connections:
   not stop the run: buddi sends that turn again with each screenshot replaced by
   a line of text, and sends no more pictures for the rest of the run. The run's
   events record it once, as `run.images-refused`.
+- **Describing images for a model that cannot see.** When the owner has a
+  vision model in Ollama on this machine (an account whose address is loopback
+  and that holds no device key, and a model Ollama tags `vision` that runs
+  there: never a cloud model the local Ollama forwards to ollama.com, one whose
+  `/api/show` names a `remote_host` or whose id ends `-cloud`/`:cloud`, even
+  when pinned; the request follows no redirect), an image
+  sent to an agent whose model cannot see goes with a one-line caption by that
+  model, in the owner's language, above the text a reader plugin found
+  (fenced, capped at 300 characters, "may be wrong in details"). The model is
+  chosen in Settings → Model accounts, "Images for models that can't see"
+  (the setting `vision.describer`): Automatic (the default) takes the local
+  account's default model when it sees, else its first one that does, and
+  with no such model the vision plugin's describer (Qwen3.5-2B, behind its own
+  download card, only on a machine with at least 8 GB of memory); the owner
+  may instead pin one Ollama model, the plugin's describer (even with Ollama
+  there), or Off. The same screen shows the text reader in use. With no reader
+  installed the caption goes alone. Under the image the web chat says plainly
+  who described it and read it ("described by gemma4:12b (Ollama, on this
+  Mac) · text by PaddleOCR PP-OCRv6"), and a Telegram reply ends with the same
+  line. Captions are made once per image (sha256, model, language) and
+  kept in `core.image_captions`; one request waits at most 10 seconds for all
+  its captions, and an image whose caption is not ready goes without one this
+  turn. Captions and `look` questions go to the describer one at a time; one
+  whose request's 10 seconds are spent before its turn is not asked for. A
+  background refresh asks a local Ollama about every installed model, so a
+  vision model no agent uses is found without opening the picker, and a model
+  removed from Ollama is no longer offered. A describer that fails or takes over 30 seconds is left alone for 3
+  minutes: the note then says "no description: describer unavailable", and
+  nothing is downloaded instead. Such a model is also given the core tool
+  `look(artifact_id, question)` while the conversation holds an image: one of
+  the owner's images in this conversation per call, one call at a time, the
+  question sent with the read text and the rule to quote figures from it, the
+  answer fenced and capped at 2,000 characters (60-second limit); when the
+  describer is unavailable it answers in one sentence that it cannot look.
+  The web chat marks such an image "read as text + description".
 - Previously configured Claude subscription/setup tokens, imported as legacy accounts.
   These are preserved, not promoted to refreshable OAuth connections. Token expiry and
   subscription renewal date are unknown. The extracted Chrome extension package is

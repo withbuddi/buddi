@@ -553,6 +553,11 @@ export interface RunRequest {
    */
   attachments?: RunAttachment[];
   /**
+   * Load the history's files too, with no file on this turn: the turn after
+   * an image reader was set up, whose earlier picture is read again.
+   */
+  historyFiles?: true;
+  /**
    * The agent this turn belongs to — the chat's active one, except for a
    * role-addressed command (`/status`), which runs the role holder instead. The
    * surface resolves it; the caller never re-decides which agent runs.

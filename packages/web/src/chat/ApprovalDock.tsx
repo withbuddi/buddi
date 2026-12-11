@@ -278,8 +278,8 @@ function DockCard({
 
       <div className="wb-dock-section wb-dock-actions">
         <span className="wb-dock-meta">
-          {action ? <>Expires {fmtTime(action.expiresAt, timezone)} · </> : null}
-          <button type="button" className="wb-link" onClick={onOpenFull}>See the full request on the Canvas</button>
+          {action ? <>Expires {fmtTime(action.expiresAt, timezone)}{item.toolUseId ? ' · ' : ''}</> : null}
+          {item.toolUseId ? <button type="button" className="wb-link" onClick={onOpenFull}>See the full request on the Canvas</button> : null}
         </span>
         {/* The kit's row: Reject quiet, the standing permissions plain, and
             the one-time yes in green, all at the small size. */}

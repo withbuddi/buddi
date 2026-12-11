@@ -10,6 +10,7 @@
  * `startTelegram` is the reusable half: `buddi serve` starts the same surface
  * next to the scheduler in one process, sharing one pool and one provider.
  */
+import { READER_READY_TURN, describeImage, readImage, readerCardDecided } from '../vision.js';
 import { deliverLeadingMedia, holdsTextForMedia, leadingMediaOf, mediaFirstViews } from './leading-media.js';
 import { waitingDelegation } from '../agents/delegation-chain.js';
 import { realpathSync } from 'node:fs';
@@ -32,7 +33,7 @@ import {
   conversationGroup,
   type ActionRecord,
 } from '@buddi/core';
-import { UNCHECKED_LINE, producedArtifactIds, runAgent, type RunAgentOptions, type RuntimeProvider } from '@buddi/runtime';
+import { UNCHECKED_LINE, imageSourceLine, producedArtifactIds, runAgent, type RunAgentOptions, type RuntimeProvider } from '@buddi/runtime';
 import { canvasAfterCall, type CanvasView } from './outbound.js';
 import { TelegramProposals, type DecideProposal } from './proposals.js';
 import { goalsText, missionsText, upcomingMissions } from './commands.js';
@@ -387,6 +388,20 @@ export async function startTelegram(deps: TelegramDeps): Promise<TelegramHandle>
           : 'Decided. That was a group\'s request; it continues when the dashboard is running.');
         return;
       }
+      // A yes to the model an image reader needs: the message whose picture
+      // waited on it is read again and answered once the download is in place.
+      if (readerCardDecided(readImage, action, resume) === 'wait') {
+        const conversationId = action.conversationId;
+        await api.sendMessage(chatId, 'Downloading it now. I\'ll read your picture again and answer once it is in place.');
+        void readImage.whenReady(conversationId).then(async (ready) => {
+          const reply = ready
+            ? await runInteractive({ chatId, conversationId, agent, text: READER_READY_TURN, historyFiles: true })
+            : await runInteractive({ chatId, conversationId, agent, text: '', resume, approval: { tool: action.tool } });
+          const text = replyText(reply);
+          if (text) await api.sendMessage(chatId, text);
+        }).catch((err: unknown) => log(`telegram: answering after the image reader was set up failed: ${err instanceof Error ? err.message : String(err)}`));
+        return;
+      }
       // The decision is the owner's act; the run it wakes says so.
       const reply = await runInteractive({ chatId, conversationId: action.conversationId, agent, text: '', resume, approval: { tool: action.tool } });
       const text = replyText(reply);
@@ -515,7 +530,7 @@ export async function startTelegram(deps: TelegramDeps): Promise<TelegramHandle>
     // again here is what makes the definition current (`{{today}}`, a reloaded
     // file) without letting the wiring choose a different agent.
     ...(publicOrigin ? { publicOrigin } : {}),
-    run: runInteractive = async ({ conversationId, chatId, text, agent, attachments, onToolCall, onTextDelta, onTextRetract, systemSuffix, resume, approval, interjections, spoken, spokenLanguage }) => {
+    run: runInteractive = async ({ conversationId, chatId, text, agent, attachments, historyFiles, onToolCall, onTextDelta, onTextRetract, systemSuffix, resume, approval, interjections, spoken, spokenLanguage }) => {
       // Interactive turns stay inline — they are user-facing and already
       // serialized per chat — but they are not exempt from a global pause.
       const blocked = deps.gate ? await deps.gate() : null;
@@ -558,6 +573,8 @@ export async function startTelegram(deps: TelegramDeps): Promise<TelegramHandle>
       const mediaViews = mediaFirstViews(deps.registry.views());
       let holdMediaText = false;
       let leading: ReturnType<typeof leadingMediaOf> = null;
+      /** The line saying who described and read the photo this turn sent, when one went as words. */
+      let imagesLine: string | undefined;
       let canvas: CanvasView | undefined;
       // A tool call between two stretches of text is a paragraph break in the
       // streamed answer, as it is in the final one.
@@ -660,12 +677,21 @@ export async function startTelegram(deps: TelegramDeps): Promise<TelegramHandle>
       // Multimodal input is the runtime's business: the surface says *which*
       // artifacts this turn may see and how to fetch one, and never builds a
       // provider content block itself.
-      if (attachments && attachments.length > 0) {
-        options.attachments = attachments;
+      if ((attachments && attachments.length > 0) || historyFiles) {
+        if (attachments && attachments.length > 0) options.attachments = attachments;
         options.loadArtifact = (id) => artifacts.load(id);
+        options.readImage = readImage;
+        options.describeImage = describeImage;
+        // Telegram cannot mark the photo: the reply says who described it and who read it.
+        const sent = new Set((attachments ?? []).map((a) => a.artifactId));
+        options.onImagesRead = (report) => {
+          if (!report.artifactIds.some((id) => sent.has(id))) return;
+          imagesLine = telegramImagesLine(report);
+        };
       }
       const result = await runAgent(options);
-      // Assigned in the result callback, which control flow cannot see.
+      // Assigned in the callbacks, which control flow cannot see.
+      const sourceLine = imagesLine as string | undefined;
       const pendingMedia = leading as ReturnType<typeof leadingMediaOf>;
       const lead = pendingMedia && result.stopped !== 'awaiting-approval'
         ? await deliverLeadingMedia({ api, pool, env, log }, chatId, pendingMedia)
@@ -715,7 +741,7 @@ export async function startTelegram(deps: TelegramDeps): Promise<TelegramHandle>
         : result.text;
       return {
         // The grounding guard's verdict, one quiet line under the answer.
-        text: result.unchecked ? `${said}\n\n_${UNCHECKED_LINE}_` : said,
+        text: [said, ...(sourceLine ? [`_${sourceLine}_`] : []), ...(result.unchecked ? [`_${UNCHECKED_LINE}_`] : [])].join('\n\n'),
         askedOwner: sink.asked !== undefined,
         ...(produced.length > 0 ? { artifacts: [...new Set(produced)].filter(id => !leadingAudio.includes(id)) } : {}),
         ...(leadingAudio.length > 0 ? { leadingAudio } : {}),
@@ -868,4 +894,16 @@ if (invokedDirectly()) {
 /** The surface's `workingSticker`: the thinking Blob's `file_id` for a chat. */
 function workingStickerFor(stickers: MascotStickers): (chatId: string) => Promise<string | undefined> {
   return (chatId) => stickers.fileId('working', chatId);
+}
+
+/**
+ * The quiet line under a reply whose photo the model could not see:
+ * "Photo described by gemma4:12b (Ollama, on this Mac) · text by PaddleOCR PP-OCRv6".
+ * Italic marks are taken out of the names so they cannot break the line's own.
+ */
+export function telegramImagesLine(report: { reader: string | null; describer: string | null; describerWhere: string | null }): string | undefined {
+  const plain = (value: string | null): string | null => (value ? value.replace(/[_*`[\]]/g, ' ').replace(/\s+/g, ' ').trim() : value);
+  const line = imageSourceLine({ reader: plain(report.reader), describer: plain(report.describer), where: plain(report.describerWhere) });
+  if (line === '') return undefined;
+  return `Photo ${line.startsWith('text by') ? 'read as text' + line.slice('text'.length) : line}`;
 }

@@ -75,6 +75,7 @@ export const DOCUMENTED: Record<string, string> = {
       'AssetsArea',
       'OnnxArea',
       'ModelsArea',
+      'VisionArea',
     ].map((name) => [name, path.join('host', 'types.ts')]),
   ),
 };

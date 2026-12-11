@@ -336,6 +336,7 @@ interface BuddiHost {
   schedule?: ScheduleArea;    // declared as `schedule`
   secrets?: SecretsArea;      // declared as `secrets`
   channels?: ChannelsArea;    // declared as `owner:channel`
+  vision?: VisionArea;        // declared as `vision` (1.36)
   plugins?: PluginsArea;      // when your manifest `requires` another plugin (§2.10)
 }
 ```
@@ -432,6 +433,7 @@ the timers and the hosts:
 | `owner:places` | reads your places (Home, Work…) and their addresses |
 | `assets` | keeps small images it fetched, like logos |
 | `onnx` | runs local models on buddi's engine, downloaded only when you agree |
+| `vision` | reads the text in images you send to agents whose model can't see |
 
 `files` sees what you saved and what was handed into your conversation;
 `files:library` is the whole library, and the card says so in those words —
@@ -442,13 +444,14 @@ template, memory and browser reach nothing beyond themselves.
 ### 1.4 The register hook
 
 ```ts
-  register?(host: RegisterHost): void;   // RegisterHost = { version, plugin, dir, channels? }
+  register?(host: RegisterHost): void;   // RegisterHost = { version, plugin, dir, channels?, vision? }
 ```
 
 Called once by `register()`, after every check on the manifest has passed, with
 the parts of the host that need no call: the version, your name and your
-directory, and `channels` when you declare `owner:channel`, so a channel is
-registered once, before any context exists. It is for a plugin that has to fix something before any context
+directory, `channels` when you declare `owner:channel` and `vision` when you
+declare `vision`, so a channel or a reader is registered once, before any
+context exists. It is for a plugin that has to fix something before any context
 exists — the browser plugin learns where the owner's profile lives here, and
 resolves its controller. Nothing is awaited, and there is no database or clock
 in it: anything that needs those waits for a call.
@@ -3356,7 +3359,7 @@ version each arrived in — is §9b.
 | `description` | `string` | no | One line, shown before anybody installs you. A plugin meant to be distributed should write one. |
 | `author` | `PluginAuthor` | no | Who made you: `{ name, url? }`, the name at most 80 characters, the URL `https:`. The install card and the Plugins page show "by <name>", linked to the URL. Checked at `register()`. Without it the card reads `author` from your `package.json` (a string or `{ name, url }`); with both, the names must match or approval is refused. |
 | `network` | `NetworkUse[]` | no | The hosts you intend to reach. Documentation, not a sandbox — and compared with your `buddi.md`. |
-| `uses` | `PluginUse[]` | no | The areas of `ctx.buddi` you reach beyond yourself: `http`, `accounts`, `files`, `files:library`, `memory`, `proposals`, `schedule`, `secrets`, `owner:notify`, `owner:channel`, `owner:places`, `assets` (1.27), `onnx` (1.32). Repeated as `buddi.uses` in `package.json`, because the install card is drawn before anything is imported; the two must match or the plugin does not register. See §1.3. |
+| `uses` | `PluginUse[]` | no | The areas of `ctx.buddi` you reach beyond yourself: `http`, `accounts`, `files`, `files:library`, `memory`, `proposals`, `schedule`, `secrets`, `owner:notify`, `owner:channel`, `owner:places`, `assets` (1.27), `onnx` (1.32), `vision` (1.36). Repeated as `buddi.uses` in `package.json`, because the install card is drawn before anything is imported; the two must match or the plugin does not register. See §1.3. |
 | `destinations` | `SecretDestination[]` | no | Where the owner's secrets can be delivered into your plugin (`{ kind, checkTarget, describe, deliver, maxRule }`), each kind `<plugin>.<what>`; registered at `register()` and only with `secrets` in `uses`. `deliver` is the only code that ever receives a value. See docs/owner-secrets.md §3. |
 | `setup` | `PluginSetup` | no | Whether you can do anything yet: `{ produce(ctx) }` answering `{ ready, note?, page? }`, read-only, five seconds. Not ready, the Plugins row says "needs setup" and opens `page`. Host API 1.18. See §2.9. |
 | `requires` | `Record<string, string>` | no | Plugins you need, by name, with a semver range. Repeated as `buddi.requires` in `package.json`; the two must match. Until each is installed, enabled, in range and set up, nothing of yours loads; declaring any gives `ctx.buddi.plugins`. Host API 1.18. See §2.10. |
@@ -3725,6 +3728,7 @@ that say otherwise.
 | `assets` | `AssetsArea` | no | 1.27 | Declared as `assets`. Small images you fetched, kept and served by buddi. |
 | `onnx` | `OnnxArea` | no | 1.32 | Declared as `onnx`. buddi's one local-model engine, downloaded on first need for this platform only, after the owner's card. |
 | `models` | `ModelsArea` | no | 1.32 | Declared as `onnx`. Models kept once in `<data>/models/<id>/` for every plugin. |
+| `vision` | `VisionArea` | no | 1.36 | Declared as `vision`. A reader that turns an image the owner sent into text, for an agent whose model cannot see. Also on the `register` hook's host. |
 
 #### `OwnerArea`
 
@@ -3910,7 +3914,7 @@ plugin that declares this: the engine is buddi's.
 
 | Field | Type | Required | Since | What it is |
 | --- | --- | --- | --- | --- |
-| `state` | `() => Promise<OnnxRuntimeState>` | yes | 1.32 | `{ state: 'absent' \| 'downloading' \| 'ready' \| 'failed', version, sizeBytes, downloadBytes, platform, available, reason?, receivedBytes? }`. `failed` keeps its reason and never retries by itself; Windows is `failed` with `available: false`. An export's read-only host keeps only this. |
+| `state` | `() => Promise<OnnxRuntimeState>` | yes | 1.32 | `{ state: 'absent' \| 'downloading' \| 'ready' \| 'failed', version, sizeBytes, downloadBytes, platform, available, reason?, receivedBytes?, library? }`; `library` (1.36) is the engine's shared library once it is ready, for a library that loads the runtime by path. `failed` keeps its reason and never retries by itself; Windows is `failed` with `available: false`. An export's read-only host keeps only this. |
 | `ensure` | `({ reason, model? }) => Promise<OnnxRuntimeState>` | yes | 1.32 | Ask for the engine, and the model it will run, in one owner card ("Download the Whisper base model (135 MB) and the engine that runs it (114 MB)?"). Answers at once; `pending` is the card's id while it waits, and asking again answers the same card. `model` is `{ name, bytes }` for a model you fetch yourself, or `{ id, files, name? }` for a shared one (`models.ensure`'s). Once the engine is ready, a model you fetch yourself asks nothing more. |
 | `createSession` | `(modelPath, { threads?, idleUnloadMs? }?) => Promise<OnnxSession>` | yes | 1.32 | A session over a model in your `dir` or the shared models, on the one engine. `run(feeds)` takes and answers `{ type, data, dims }` tensors; `names()`, `loaded`, `close()`. Loaded on first `run`; `threads` default 2, clamped to half the cores (at most 8); unloaded after `idleUnloadMs` idle (default five minutes, 0 keeps it). Throws `OnnxUnavailable` when the engine is not ready. |
 
@@ -3923,6 +3927,16 @@ Declared as `onnx`. One folder per model id across plugins; the types are
 | --- | --- | --- | --- | --- |
 | `state` | `(id) => Promise<ModelState>` | yes | 1.32 | `{ id, state, sizeBytes, path?, reason?, receivedBytes? }`; `path` is the model's folder once it is ready. An export's read-only host keeps only this. |
 | `ensure` | `({ id, files, reason, name? }) => Promise<ModelState>` | yes | 1.32 | Ask for a model: one card, then one download into `<data>/models/<id>/`, every file https, checked against its `sha256` and `bytes` before the folder is renamed into place. `id` is lower case, digits, `.`, `_`, `-`; a file's `name` (default: the URL's last segment) may be up to four folders deep. An id already kept with other files is refused. Answers at once, with `pending` while the card waits. |
+
+#### `VisionArea`
+
+Declared as `vision` (plugin-host-api.md §4.2, 1.36); the reader's type is
+`PluginVisionReader`, the describer's `PluginVisionDescriber`.
+
+| Field | Type | Required | Since | What it is |
+| --- | --- | --- | --- | --- |
+| `register` | `(reader: PluginVisionReader) => () => void` | yes | 1.36 | Add your reader, kind `<plugin>.<what>`: `{ kind, engine, revision, read(image, buddi) }`. `engine` is what the model and the owner read (at most 60 characters); `revision` changes whenever the same image could read differently, and is part of the cache key with the image's sha256. `read({ bytes, mime, filename? }, buddi)` answers `{ text }` (markdown, empty when nothing was found), `{ pending: sentence }` while it waits on the owner, or `{ refused: sentence }`; a throw is a failure, never kept. `buddi` is your host bound to the conversation and agent that asked. Core gives up after 30 seconds (60 for all of one request's images), rests a reader that threw or timed out for three minutes, keeps text in `core.image_texts`, and the image goes with its caption alone, or as it would have without you. Called only for images the owner attached, and only when the agent's model takes none. One reader is used: the first registered. Registering the kind again replaces it; the function removes it. |
+| `registerDescriber` | `(describer: PluginVisionDescriber) => () => void` | yes | 1.36 | Add your describer, kind `<plugin>.<what>`: `{ kind, engine, revision, caption(image, { language, signal }, buddi), ask(image, { question, ocrText, prompt, language, signal }, buddi) }`, a model that says what a picture shows. Same engine, revision and cache rules as a reader. Each call answers `{ text }`, `{ pending: sentence }` while its model waits on the owner (no caption; `look` says it is being set up), or `{ refused: sentence }`; a throw rests it for three minutes. Core aborts `signal` at its time limit (30 s for a caption, 60 s for an answer): stop then. buddi picks the describer: the owner's choice in Settings, then a local Ollama vision model, then the first plugin describer, on a machine with at least 8 GB of memory. |
 
 ### Installing from Browse
 

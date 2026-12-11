@@ -52,6 +52,13 @@ export interface OnnxRuntimeState {
   receivedBytes?: number;
   /** An approval card raised by `ensure` and not decided yet. */
   pending?: string;
+  /**
+   * Once ready: the engine's shared library (`libonnxruntime.1.dylib`,
+   * `libonnxruntime.so.1`), for a library with its own ONNX binding that
+   * loads one by path, so it runs on this engine instead of fetching its
+   * own. Since 1.36.
+   */
+  library?: string;
 }
 
 const VERIFIED = '.verified.json';
@@ -151,7 +158,10 @@ export function onnxState(): OnnxRuntimeState {
   if (live.download !== undefined) return { ...base, state: 'downloading', receivedBytes: live.received };
   const reason = readFailure(key, pin);
   if (reason !== undefined) return { ...base, state: 'failed', reason };
-  if (existsSync(path.join(engineDir(key, pin), VERIFIED))) return { ...base, state: 'ready' };
+  if (existsSync(path.join(engineDir(key, pin), VERIFIED))) {
+    const library = pin.files.find((file) => file.name.startsWith('libonnxruntime'));
+    return { ...base, state: 'ready', ...(library ? { library: path.join(engineDir(key, pin), library.name) } : {}) };
+  }
   return { ...base, state: 'absent' };
 }
 

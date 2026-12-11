@@ -26,6 +26,7 @@ export const PLUGIN_USES = [
   'owner:places',
   'assets',
   'onnx',
+  'vision',
 ] as const;
 
 export type PluginUse = (typeof PLUGIN_USES)[number];
@@ -49,6 +50,7 @@ export const PLUGIN_USE_WORDS: Readonly<Record<PluginUse, string>> = {
   'owner:places': 'reads your places (Home, Work…) and their addresses',
   assets: 'keeps small images it fetched, like logos',
   onnx: "runs local models on buddi's engine, downloaded only when you agree",
+  vision: "reads the text in images you send to agents whose model can't see",
 };
 
 export function isPluginUse(value: unknown): value is PluginUse {

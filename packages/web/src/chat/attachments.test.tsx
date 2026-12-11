@@ -31,6 +31,37 @@ describe('files in the thread', () => {
     expect(screen.getByText("What's this")).toBeDefined();
   });
 
+  it('marks an image a model that cannot see was sent as text, and no other', () => {
+    const read: ChatMessage = { ...sent, blocks: sent.blocks.map((b) => (b.type === 'attachment' && b.artifactId === 'a-img' ? { ...b, readAs: 'OCRia-nano-1' } : b)) };
+    render(<Tooltip.Provider><MessageList messages={[read]} live={[]} now={0} onOpen={() => {}} emptyHint="" /></Tooltip.Provider>);
+    const mark = screen.getByText('Image · 2.7 MB · read as text');
+    expect(mark.getAttribute('title')).toContain('it was sent the text OCRia-nano-1 found in this one');
+    expect(screen.getByText('Spreadsheet · 900 B').getAttribute('title')).toBeNull();
+  });
+
+  it('names the describer too when the image went with a description', () => {
+    const read: ChatMessage = { ...sent, blocks: sent.blocks.map((b) => (b.type === 'attachment' && b.artifactId === 'a-img' ? { ...b, readAs: 'PaddleOCR', describedBy: 'gemma4:12b' } : b)) };
+    render(<Tooltip.Provider><MessageList messages={[read]} live={[]} now={0} onOpen={() => {}} emptyHint="" /></Tooltip.Provider>);
+    const mark = screen.getByText('Image · 2.7 MB · read as text + description');
+    expect(mark.getAttribute('title')).toContain('the text PaddleOCR found in this one and a description by gemma4:12b');
+  });
+
+  it('says plainly under the image who described it and who read it, without hovering', () => {
+    const source = 'described by gemma4:12b (Ollama, on this Mac) · text by PaddleOCR';
+    const read: ChatMessage = { ...sent, blocks: sent.blocks.map((b) => (b.type === 'attachment' && b.artifactId === 'a-img' ? { ...b, readAs: 'PaddleOCR', describedBy: 'gemma4:12b', source } : b)) };
+    render(<Tooltip.Provider><MessageList messages={[read]} live={[]} now={0} onOpen={() => {}} emptyHint="" /></Tooltip.Provider>);
+    const line = screen.getByText(source);
+    expect(line.className).toBe('wb-file-source');
+    expect(line.getAttribute('title')).toBeNull();
+  });
+
+  it('marks an image that went with a description alone (no text reader) as described', () => {
+    const read: ChatMessage = { ...sent, blocks: sent.blocks.map((b) => (b.type === 'attachment' && b.artifactId === 'a-img' ? { ...b, describedBy: 'Qwen3.5-2B', source: 'described by Qwen3.5-2B (on this Mac)' } : b)) };
+    render(<Tooltip.Provider><MessageList messages={[read]} live={[]} now={0} onOpen={() => {}} emptyHint="" /></Tooltip.Provider>);
+    expect(screen.getByText('Image · 2.7 MB · described').getAttribute('title')).toContain('a description of this one by Qwen3.5-2B');
+    expect(screen.getByText('described by Qwen3.5-2B (on this Mac)')).toBeTruthy();
+  });
+
   it('opens a clicked file through the page, which puts it on the canvas', () => {
     const onOpenFile = vi.fn();
     render(<Tooltip.Provider><MessageList messages={[sent]} live={[]} now={0} onOpen={() => {}} onOpenFile={onOpenFile} emptyHint="" /></Tooltip.Provider>);

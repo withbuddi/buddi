@@ -113,6 +113,23 @@ suite('reaching the owner from the gateway', () => {
     expect(row?.actedAt).not.toBeNull();
   });
 
+  it('links "See" on a card raised in a conversation to that card in its chat', async () => {
+    telegram();
+    const { rows: [conversation] } = await pool.query(`insert into core.conversations (agent_id) values ('scout') returning id`);
+    const action = await createAction(pool, {
+      tool: 'runtimes.download',
+      toolVersion: '1.0.0',
+      agentId: 'scout',
+      conversationId: String(conversation.id),
+      canonicalArgs: {},
+      envelope: {},
+      preview: 'Download the OCRia-nano-1 (48 MB)?\nvision-ocria asks: read the image.',
+    });
+    await notifyApproval(pool, deps, action);
+    const row = (await listNotifications(pool)).find((r) => r.actionId === action.id);
+    expect(row?.link).toBe(`#/chat/scout/${conversation.id}?approval=${action.id}`);
+  });
+
   it('delivers a report as text with its offers, under the kind its origin says', async () => {
     const { texts } = telegram();
     const offers = [{ id: 'o1', label: 'Send it' }] as unknown as Offer[];

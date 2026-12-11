@@ -27,6 +27,7 @@ import { configurePluginHost, createPluginHost, hostBindingOf, resetPluginHost }
 import type { BuddiHost } from './types.js';
 import { BlockedError } from '../plugin/url.js';
 import { clearChannels, deliverTo, listChannels } from '../notifications/channels.js';
+import { activeVisionDescriber, activeVisionReader, clearVisionDescribers, clearVisionReaders } from '../vision/readers.js';
 import type { RegisterHost } from './types.js';
 import { setOwnerProfile } from '../onboarding/store.js';
 import { countOpenAsks } from '../notifications/needs.js';
@@ -101,7 +102,7 @@ suite('ctx.buddi', () => {
     const registry = new ToolRegistry();
     registry.register(plugin('weather'));
     const host = await hostOf(registry, 'weather.host');
-    expect(host.version).toBe('1.35');
+    expect(host.version).toBe('1.36');
     expect(host.plugin).toBe('weather');
     for (const area of ['owner', 'clock', 'db', 'dir', 'approvals', 'pages'] as const) {
       expect(host[area], area).toBeDefined();
@@ -188,6 +189,91 @@ suite('ctx.buddi', () => {
       expect((await listChannels()).map((c) => c.kind)).not.toContain('pager.beep');
     } finally {
       clearChannels();
+    }
+  });
+
+  it('lets a plugin that declared vision register a describer, in its own namespace, with the language, the signal and a host bound to who asked', async () => {
+    clearVisionDescribers();
+    try {
+      const registry = new ToolRegistry();
+      let handed: { opts: unknown; plugin: string } | undefined;
+      let engine = 'TestVLM';
+      registry.register(plugin('vlm', {
+        uses: ['vision'],
+        register(host) {
+          const caption = async () => ({ text: 'x' });
+          expect(() => host.vision!.registerDescriber({ kind: 'other.describe', engine: 'E', revision: '1', caption, ask: caption })).toThrow(/own namespace/);
+          expect(() => host.vision!.registerDescriber({ kind: 'vlm.describe', engine: 'E', revision: '', caption, ask: caption })).toThrow(/engine and a revision/);
+          host.vision!.registerDescriber({
+            kind: 'vlm.describe', get engine() { return engine; }, revision: 'rev-1',
+            async caption(_image, opts, buddi) {
+              handed = { opts, plugin: (buddi as unknown as { plugin: string }).plugin };
+              return opts.language === 'French' ? { text: 'Un reçu.' } : { pending: 'Asked the owner.' };
+            },
+            async ask(_image, opts) {
+              return { text: `${opts.question}|${opts.ocrText}|${opts.prompt}` };
+            },
+          });
+        },
+      }));
+      const describer = activeVisionDescriber()!;
+      expect(describer).toMatchObject({ kind: 'vlm.describe', plugin: 'vlm', engine: 'TestVLM', revision: 'rev-1' });
+      configurePluginHost({ db: pool });
+      const bytes = new Uint8Array([1, 2, 3]);
+      const signal = new AbortController().signal;
+      expect(await describer.caption({ bytes, mime: 'image/png' }, { agentId: 'finance', language: 'French', signal })).toEqual({ text: 'Un reçu.' });
+      expect(handed).toEqual({ opts: { language: 'French', signal }, plugin: 'vlm' });
+      expect(await describer.caption({ bytes, mime: 'image/png' }, { language: 'English' })).toEqual({ pending: 'Asked the owner.' });
+      expect(await describer.ask({ bytes, mime: 'image/png' }, { question: 'Q', ocrText: 'T', prompt: 'P' }, { language: 'English' })).toEqual({ text: 'Q|T|P' });
+      engine = 'OtherVLM';
+      expect(describer.engine).toBe('OtherVLM');
+      registry.unregister('vlm');
+      expect(activeVisionDescriber()).toBeUndefined();
+    } finally {
+      clearVisionDescribers();
+    }
+  });
+
+  it('lets a plugin that declared vision register a reader, in its own namespace, called with a host bound to who asked', async () => {
+    clearVisionReaders();
+    try {
+      const registry = new ToolRegistry();
+      let handed: { image: unknown; conversationId?: string; agentId?: string; plugin: string } | undefined;
+      let engine = 'TestOCR';
+      registry.register(plugin('ocr', {
+        uses: ['vision'],
+        register(host) {
+          expect(() => host.vision!.register({ kind: 'other.read', engine: 'E', revision: '1', read: async () => ({ text: '' }) })).toThrow(/own namespace/);
+          expect(() => host.vision!.register({ kind: 'ocr.read', engine: '', revision: '1', read: async () => ({ text: '' }) })).toThrow(/engine and a revision/);
+          host.vision!.register({
+            kind: 'ocr.read', get engine() { return engine; }, revision: 'rev-1',
+            async read(image, buddi) {
+              const facts = buddi as unknown as { plugin: string };
+              handed = { image, plugin: facts.plugin };
+              return image.mime === 'image/heic' ? { text: '# Other', engine: 'Fallback' } : { text: '# Receipt' };
+            },
+          });
+        },
+      }));
+      const reader = activeVisionReader()!;
+      expect(reader).toMatchObject({ kind: 'ocr.read', plugin: 'ocr', engine: 'TestOCR', revision: 'rev-1' });
+      configurePluginHost({ db: pool });
+      const bytes = new Uint8Array([1, 2, 3]);
+      expect(await reader.read({ bytes, mime: 'image/png', filename: 'r.png' }, { conversationId: undefined, agentId: 'finance' })).toEqual({ text: '# Receipt' });
+      expect(handed).toEqual({ image: { bytes, mime: 'image/png', filename: 'r.png' }, plugin: 'ocr' });
+      // The engine is read each time, and a read may say another engine did it.
+      engine = 'OtherOCR';
+      expect(reader.engine).toBe('OtherOCR');
+      expect(await reader.read({ bytes, mime: 'image/heic' }, { agentId: 'finance' })).toEqual({ text: '# Other', engine: 'Fallback' });
+      // Undeclared: no area.
+      let undeclared: RegisterHost | undefined;
+      registry.register(plugin('blind', { register(host) { undeclared = host; } }));
+      expect(undeclared?.vision).toBeUndefined();
+      // Disabled while buddi runs: its reader goes with it.
+      registry.unregister('ocr');
+      expect(activeVisionReader()).toBeUndefined();
+    } finally {
+      clearVisionReaders();
     }
   });
 

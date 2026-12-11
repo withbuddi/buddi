@@ -26,6 +26,7 @@
  * `TelegramSurface.enqueue` chains them per chat: the second message waits, it
  * does not interleave.
  */
+import { READER_READY_STAMP, READER_READY_TURN, describeImage, readImage, readerCardDecided } from '../vision.js';
 import { addUsage, usageView, type UsageView } from './usage-view.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -93,6 +94,7 @@ import {
   DELEGATION_WAITING,
   MAX_NESTED_TURNS,
   projectTranscript,
+  imageSourceLine,
   producedArtifactIds,
   runAgent,
   type AttachmentRef,
@@ -415,7 +417,15 @@ export type ChatBlock =
       rowOnly?: true;
     }
   /** A file in a message: the version it carries, and the file that is a version of (when the row is still there). */
-  | { type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null }
+  | {
+      type: 'attachment'; artifactId: string; fileId?: string; filename: string | null; mime: string; kind: string; sizeBytes: number | null;
+      /** The model could not see this image and was sent the text a reader found in it: the reader's engine. */
+      readAs?: string;
+      /** And a describer's one-line caption of it: the describer ("gemma4:12b"). */
+      describedBy?: string;
+      /** The plain line under the image: "described by gemma4:12b (Ollama, on this Mac) · text by PaddleOCR". */
+      source?: string;
+    }
   | { type: 'thinking'; text: string }
   /**
    * A gated action, decided and come back. The turn that carries it is a user
@@ -535,6 +545,18 @@ export interface ChatTranscript {
    * `chain` is who is asking, from the agent that raised it up to this one.
    */
   delegatedApprovals?: DelegatedApprovalView[];
+  /**
+   * Approvals buddi raised in this conversation outside any tool call — the
+   * model download an image reader needs while it reads the owner's picture
+   * (`runtimes.download`). No call in the transcript carries them, so they
+   * are listed here and decided in the same dock as every other card.
+   */
+  raisedApprovals?: RaisedApprovalView[];
+}
+
+export interface RaisedApprovalView {
+  approvalId: string;
+  tool: string;
 }
 
 export interface DelegatedApprovalView {
@@ -634,6 +656,8 @@ export async function readChatTranscript(
   const approvals = new Map<string, TranscriptApproval>(actions.map(a => [String(a.id), a as TranscriptApproval]));
   // What this conversation's delegations are paused on, and what came back.
   const under = await delegatedState(pool, conversationId, String(conversation.agent_id), now);
+  // And what buddi asked here outside any call (a reader's model download).
+  const raised = raisedOutsideCalls(actions.map((a) => ({ id: String(a.id), tool: String(a.tool), state: String(a.state) })), messages.map((m) => ({ raw: m.content })));
 
   // Untaken, unexpired, this conversation's. A chip the owner clicks goes
   // through the same claim-once take the Telegram tap does.
@@ -665,6 +689,7 @@ export async function readChatTranscript(
       ...(feedback.has(m.id) ? { feedback: feedback.get(m.id)! } : {}),
     }))];
   if (producesFiles) await withFiles(pool, shown, producesFiles);
+  await withReadAsText(pool, conversationId, shown);
 
   return {
     lifetime: {
@@ -704,7 +729,61 @@ export async function readChatTranscript(
     }))],
     ...(await runsOf(pool, conversationId)),
     ...(under.approvals.length > 0 ? { delegatedApprovals: under.approvals } : {}),
+    ...(raised.length > 0 ? { raisedApprovals: raised } : {}),
   };
+}
+
+/**
+ * The pending approvals of this conversation that no message mentions: a
+ * gated call's card is named in its `tool_result` ("awaiting owner approval
+ * (action …)", or `{ pending, actionId }`), so what is left was raised
+ * outside a call, by buddi itself, while the run read something.
+ */
+export function raisedOutsideCalls(
+  pending: ReadonlyArray<{ id: string; tool: string; state: string }>,
+  messages: ReadonlyArray<{ raw: unknown }>,
+): RaisedApprovalView[] {
+  const open = pending.filter((a) => a.state === 'pending');
+  if (open.length === 0) return [];
+  const said = JSON.stringify(messages.map((m) => m.raw));
+  return open.filter((a) => !said.includes(a.id)).map((a) => ({ approvalId: a.id, tool: a.tool }));
+}
+
+/**
+ * Mark the images a model that cannot see was sent as text instead
+ * (`run.read-as-text`, written by the loop with the artifact ids). The mark is
+ * the conversation's: an image read once is marked wherever it shows.
+ */
+async function withReadAsText(pool: Pool, conversationId: string, shown: Array<{ blocks: ChatBlock[] }>): Promise<void> {
+  const { rows } = await pool.query(
+    `select payload from core.events where conversation_id = $1::uuid and kind = 'run.read-as-text' order by id`,
+    [conversationId],
+  ).catch(() => ({ rows: [] as Array<{ payload: unknown }> }));
+  if (rows.length === 0) return;
+  // The latest run that sent an image as words says how it went.
+  const marks = new Map<string, { reader: string | null; describer: string | null; where: string | null }>();
+  const named = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value : null);
+  for (const { payload } of rows) {
+    const p = (payload ?? {}) as { artifactIds?: unknown; engine?: unknown; describer?: unknown; describerWhere?: unknown; describedIds?: unknown };
+    const described = new Set(Array.isArray(p.describedIds) ? p.describedIds.filter((id): id is string => typeof id === 'string') : []);
+    for (const id of Array.isArray(p.artifactIds) ? p.artifactIds : []) {
+      if (typeof id !== 'string') continue;
+      const describer = described.has(id) ? named(p.describer) : null;
+      marks.set(id, { reader: named(p.engine), describer, where: describer ? named(p.describerWhere) : null });
+    }
+  }
+  for (const message of shown) {
+    message.blocks = message.blocks.map((block) => {
+      const mark = block.type === 'attachment' ? marks.get(block.artifactId) : undefined;
+      if (block.type !== 'attachment' || !mark || (!mark.reader && !mark.describer)) return block;
+      return {
+        ...block,
+        ...(mark.reader ? { readAs: mark.reader } : {}),
+        ...(mark.describer ? { describedBy: mark.describer } : {}),
+        source: imageSourceLine(mark),
+      };
+    });
+  }
 }
 
 /** The canvas's file-opening tool: what it names is opened, not made. */
@@ -1810,6 +1889,16 @@ export class WebChat {
     const agent = this.#deps.catalog.get(action.agentId);
     if (!agent) return;
     const conversationId = action.conversationId;
+    // A yes to the model an image reader needs: the message whose picture
+    // waited on it is read again and answered once the download is in place,
+    // instead of the agent being told now that a download started.
+    if (readerCardDecided(readImage, action, resume) === 'wait') {
+      void readImage.whenReady(conversationId).then(async (ready) => {
+        if (ready && await this.continueWithStamp({ conversationId, agentId: agent.id, text: READER_READY_TURN, stamp: READER_READY_STAMP })) return;
+        this.#enqueue(conversationId, async () => { await this.#run({ agent, conversationId, runId: randomUUID(), text: '', files: [], resume, approval: { tool: action.tool } }); });
+      }, (err: unknown) => this.#log(`web chat: waiting for the image reader in ${conversationId} failed: ${message(err)}`));
+      return;
+    }
     void (async () => {
       // A group conversation resumes as a group request, on the group's own
       // queue: the member that stopped runs on with the outcome, then the
@@ -2506,7 +2595,7 @@ export class WebChat {
       ...(room && deps.groupMemoryPreamble
         ? { memoryPreamble: () => deps.groupMemoryPreamble!(room.context.id) }
         : deps.memoryPreamble ? { memoryPreamble: deps.memoryPreamble } : {}),
-      ...(deps.artifacts ? { loadArtifact: (id: string) => deps.artifacts!.load(id) } : {}),
+      ...(deps.artifacts ? { loadArtifact: (id: string) => deps.artifacts!.load(id), readImage, describeImage } : {}),
       // Awaited: the runtime waits for this row before it writes anything
       // else, so "the assistant appended a message" is always ordered before
       // the `run.finished` of the turn that wrote it. Fired and forgotten, the

@@ -1,7 +1,7 @@
 ---
 title: "The HTTP API"
 status: reference
-updated: 2026-10-14
+updated: 2026-12-04
 ---
 
 # The HTTP API
@@ -155,7 +155,7 @@ curl -N -H "Authorization: Bearer $BUDDI_TOKEN" "$BUDDI_URL/api/chat/conversatio
 
 ## Routes
 
-353 routes in 22 areas. Paths are under the dashboard's address; `:name` is a path parameter.
+355 routes in 22 areas. Paths are under the dashboard's address; `:name` is a path parameter.
 **Token** says whether an API token may call the route; where it may not, the example uses a dashboard session.
 **Since** is the first release with the route; 0.1.0-pre.15 is the earliest release in the public history, so it also stands for earlier.
 
@@ -4596,6 +4596,8 @@ curl -X DELETE -H "Authorization: Bearer $BUDDI_TOKEN" "$BUDDI_URL/api/telegram/
 | GET | `/api/runtimes` | The local-model engine (ONNX Runtime) and the shared models: state, version, sizes. | yes |
 | DELETE | `/api/runtimes/onnx` | Remove the engine, and any recorded failure; the next plugin to need it asks again. | yes |
 | DELETE | `/api/runtimes/models/:id` | Remove one shared model. | yes |
+| GET | `/api/vision` | Images for models that cannot see: the describer chosen and in use, the choices, and the text reader in use. | yes |
+| PUT | `/api/vision` | Choose the describer: automatic, a local Ollama vision model, the plugin's, or off. | yes |
 | GET | `/api/version` | What is running, and what upgrading did before. | yes |
 | POST | `/api/version/check` | Check for a newer version now. | yes |
 | PUT | `/api/version/check` | Turn the daily check on or off. | yes |
@@ -4710,6 +4712,33 @@ Remove one shared model.
 
 ```sh
 curl -X DELETE -H "Authorization: Bearer $BUDDI_TOKEN" "$BUDDI_URL/api/runtimes/models/<id>"
+```
+
+#### `GET /api/vision`
+
+Images for models that cannot see: the describer chosen and in use, the choices, and the text reader in use.
+
+- **Auth:** Session or API token.
+- **Answer:** `{ setting, inUse, options: { ollama, plugin }, reader }`
+- **Errors:** 503
+- **Since:** 0.1.0-pre.57
+
+```sh
+curl -H "Authorization: Bearer $BUDDI_TOKEN" "$BUDDI_URL/api/vision"
+```
+
+#### `PUT /api/vision`
+
+Choose the describer: automatic, a local Ollama vision model, the plugin's, or off.
+
+- **Auth:** Session or API token (a session adds CSRF + Origin).
+- **Body:** `{ describer: { mode: 'auto' | 'ollama' | 'plugin' | 'off', model?, accountId? } }`
+- **Answer:** `the same as GET /api/vision`
+- **Errors:** 400; 503
+- **Since:** 0.1.0-pre.57
+
+```sh
+curl -X PUT -H "Authorization: Bearer $BUDDI_TOKEN" -H "Content-Type: application/json" -d '{"describer":{}}' "$BUDDI_URL/api/vision"
 ```
 
 #### `GET /api/version`

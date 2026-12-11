@@ -81,6 +81,8 @@ export interface BuddiHost {
   onnx?: OnnxArea;
   /** Declared as `onnx`: models kept once for every plugin. Since 1.32. */
   models?: ModelsArea;
+  /** Declared as `vision`: reads images as text for models that cannot see. Since 1.36. */
+  vision?: VisionArea;
 }
 
 /* ------------------------------------------------------------------ *
@@ -290,7 +292,7 @@ export interface DirArea {
  * no call — the version, the plugin's name and its directory — for a plugin
  * that fixes something (a profile's place) before any context exists.
  */
-export type RegisterHost = Pick<BuddiHost, 'version' | 'plugin' | 'dir' | 'channels' | 'tools' | 'network'>;
+export type RegisterHost = Pick<BuddiHost, 'version' | 'plugin' | 'dir' | 'channels' | 'tools' | 'network' | 'vision'>;
 
 /**
  * Tools added and removed while buddi runs (since 1.6), for a plugin whose
@@ -818,6 +820,77 @@ export interface PluginChannel {
   can: { offers: boolean; attachments: boolean; markdown: boolean };
   /** Carry one message. `{ refused }` says why it did not; the sentence is kept on the message. */
   deliver(message: PluginChannelMessage, buddi: BuddiHost): Promise<{ id: string } | { refused: string }>;
+}
+
+/* ------------------------------------------------------------------ *
+ * Vision (1.36, buddi-planning/specs/vision-processor.md)
+ * ------------------------------------------------------------------ */
+
+/**
+ * Reading images as text, for an agent whose model cannot see. Declared as
+ * `vision`. Shaped like `channels`: the plugin registers a reader, core calls
+ * it when an image the owner attached goes to a model that takes none, keeps
+ * the answer per image (sha256, engine, revision) and gives up after a time
+ * limit, falling back to the note the model got before. Never for tool
+ * pictures (screenshots).
+ */
+export interface VisionArea {
+  /**
+   * Add this plugin's reader, kind `<plugin>.<what>`. Registering the same
+   * kind again replaces it; the returned function removes it. One reader is
+   * in use at a time: the first registered.
+   */
+  register(reader: PluginVisionReader): () => void;
+  /**
+   * Add this plugin's describer, kind `<plugin>.<what>`: a model that says
+   * what a picture shows (a one-line caption above the read text, and the
+   * answers of the `look` tool). Same rules as a reader: engine and revision
+   * read at every use, core keeps captions per image (sha256, engine,
+   * revision) and stops waiting after a time limit, aborting `signal`. The
+   * gateway picks the describer: the owner's pinned choice, then a local
+   * Ollama vision model, then the first plugin describer registered.
+   */
+  registerDescriber(describer: PluginVisionDescriber): () => void;
+}
+
+/** A plugin's describer. Both calls are handed this plugin's host, bound to the conversation that asked. */
+export interface PluginVisionDescriber {
+  /** `<plugin>.<what>`, like `vision.describe`. */
+  kind: string;
+  /** What the model and the owner read: "Qwen3.5-2B". At most 60 characters, read at every use. */
+  engine: string;
+  /** Changes whenever the same image could be described differently. Part of the cache key, read at every use. */
+  revision: string;
+  /**
+   * One short sentence about the picture, in `language`. `{ pending }` while
+   * its model waits on the owner (no caption then), `{ refused }` to decline;
+   * a throw is a failure, and core rests the describer for a few minutes.
+   */
+  caption(image: { bytes: Uint8Array; mime: string; filename?: string }, opts: { language: string; signal: AbortSignal }, buddi: BuddiHost): Promise<{ text: string } | { pending: string } | { refused: string }>;
+  /** A short answer to `prompt` (the question, the read text and the instruction to quote figures from it). */
+  ask(image: { bytes: Uint8Array; mime: string; filename?: string }, opts: { question: string; ocrText: string; prompt: string; language: string; signal: AbortSignal }, buddi: BuddiHost): Promise<{ text: string } | { pending: string } | { refused: string }>;
+}
+
+/** A plugin's reader. `read` is handed this plugin's host, bound to the conversation that asked. */
+export interface PluginVisionReader {
+  /** `<plugin>.<what>`, like `vision.ocr`. */
+  kind: string;
+  /**
+   * What the model and the owner read: "OCRia-nano-1". At most 60 characters.
+   * Read at every use, so a getter may change it: a reader that
+   * reads with a fallback until its own model arrives says which one is in use.
+   */
+  engine: string;
+  /** Changes whenever the same image could read differently (a model revision, a setting). Part of the cache key; read at every use like `engine`. */
+  revision: string;
+  /**
+   * Read one image. `{ text }` is markdown, empty when nothing was found,
+   * with `engine` when another engine than the reader's own read this one;
+   * `{ pending }` says the reader is waiting on the owner (a download card);
+   * `{ refused }` says why it will not. A throw is a failure: nothing is
+   * kept, and the image goes as it would have without a reader.
+   */
+  read(image: { bytes: Uint8Array; mime: string; filename?: string }, buddi: BuddiHost): Promise<{ text: string; engine?: string } | { pending: string } | { refused: string }>;
 }
 
 /** What a plugin's channel is handed: the message as stored, never an approval's id or an offer's prompt. */
