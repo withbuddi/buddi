@@ -86,16 +86,37 @@ export const MAX_CAPTION_CHARS = 300;
 const CAPTION_OPEN = '<<<image caption';
 const CAPTION_CLOSE = 'image caption>>>';
 
-/** Every fence marker this module writes, taken out of whatever goes inside one. */
+const MARKERS = [OPEN, CLOSE, CAPTION_OPEN, CAPTION_CLOSE, LOOK_OPEN, LOOK_CLOSE];
+
+/**
+ * Every fence marker this module writes, taken out of whatever goes inside
+ * one, until none is left: taking one out can join its two sides into
+ * another ("file confile content>>>tent>>>").
+ */
 export function withoutFences(text: string): string {
   let out = text;
-  for (const marker of [OPEN, CLOSE, CAPTION_OPEN, CAPTION_CLOSE, LOOK_OPEN, LOOK_CLOSE]) out = out.replaceAll(marker, '');
-  return out;
+  for (;;) {
+    const next = MARKERS.reduce((acc, marker) => acc.replaceAll(marker, ''), out);
+    if (next === out) return out;
+    out = next;
+  }
 }
 
-/** One line, capped: a describer that rambles still adds one line. */
+/**
+ * One line, capped: a describer that rambles still adds one line. Spaces are
+ * folded before the markers go and again after, until neither changes the
+ * line: folding "file\n content>>>" makes a marker, taking one out can leave
+ * two spaces side by side.
+ */
 function oneLine(text: string, max: number): string {
-  const line = withoutFences(text).replace(/\s+/g, ' ').trim();
+  let line = text;
+  for (;;) {
+    const next = withoutFences(line.replace(/\s+/g, ' ')).replace(/\s+/g, ' ');
+    if (next === line) break;
+    line = next;
+  }
+  line = line.trim();
+  // Trimming and the cut cannot make a marker: both only take characters off an end.
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
