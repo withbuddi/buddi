@@ -44,7 +44,7 @@ import { bindConnections, type ConnectionsService } from '@buddi/tool-mcp';
 import { ProviderSettings } from './providers.js';
 import { ProviderAccounts } from './provider-accounts.js';
 import { ImageDescriber } from './describer.js';
-import { useImageDescriber } from './vision.js';
+import { useImageDescriber, useImageTexts } from './vision.js';
 import { connectionSecrets } from './owner-secrets.js';
 import { config as loadDotenv } from 'dotenv';
 import type { Pool } from 'pg';
@@ -301,6 +301,8 @@ export async function createWiringAsync(
     wiring.useProviderAccounts(providerAccounts);
     // Images described for models that cannot see, by the owner's local vision model.
     useImageDescriber(new ImageDescriber({ pool: wiring.pool, models: () => providerAccounts.localVisionModels() }));
+    // The text read from images, kept beside the captions.
+    useImageTexts(wiring.pool);
   }
   catch (error) { await wiring.pool.end(); throw error; }
   /*

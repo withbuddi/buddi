@@ -10,7 +10,7 @@
  * `startTelegram` is the reusable half: `buddi serve` starts the same surface
  * next to the scheduler in one process, sharing one pool and one provider.
  */
-import { READER_READY_TURN, describeImage, readImage } from '../vision.js';
+import { READER_READY_TURN, describeImage, readImage, readerCardDecided } from '../vision.js';
 import { deliverLeadingMedia, holdsTextForMedia, leadingMediaOf, mediaFirstViews } from './leading-media.js';
 import { waitingDelegation } from '../agents/delegation-chain.js';
 import { realpathSync } from 'node:fs';
@@ -32,7 +32,6 @@ import {
   revokeToolPermission,
   conversationGroup,
   type ActionRecord,
-  RUNTIMES_TOOL,
 } from '@buddi/core';
 import { UNCHECKED_LINE, imageSourceLine, producedArtifactIds, runAgent, type RunAgentOptions, type RuntimeProvider } from '@buddi/runtime';
 import { canvasAfterCall, type CanvasView } from './outbound.js';
@@ -391,7 +390,7 @@ export async function startTelegram(deps: TelegramDeps): Promise<TelegramHandle>
       }
       // A yes to the model an image reader needs: the message whose picture
       // waited on it is read again and answered once the download is in place.
-      if (action.tool === RUNTIMES_TOOL && resume.state === 'succeeded' && readImage.waitingIn(action.conversationId)) {
+      if (readerCardDecided(readImage, action, resume) === 'wait') {
         const conversationId = action.conversationId;
         await api.sendMessage(chatId, 'Downloading it now. I\'ll read your picture again and answer once it is in place.');
         void readImage.whenReady(conversationId).then(async (ready) => {

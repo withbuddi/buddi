@@ -26,7 +26,7 @@
  * `TelegramSurface.enqueue` chains them per chat: the second message waits, it
  * does not interleave.
  */
-import { READER_READY_STAMP, READER_READY_TURN, describeImage, readImage } from '../vision.js';
+import { READER_READY_STAMP, READER_READY_TURN, describeImage, readImage, readerCardDecided } from '../vision.js';
 import { addUsage, usageView, type UsageView } from './usage-view.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -80,7 +80,6 @@ import {
   idleRolloverMs,
   feedbackForMessages,
   type MessageFeedbackView,
-  RUNTIMES_TOOL,
 } from '@buddi/core';
 import {
   BudgetExhausted,
@@ -1893,7 +1892,7 @@ export class WebChat {
     // A yes to the model an image reader needs: the message whose picture
     // waited on it is read again and answered once the download is in place,
     // instead of the agent being told now that a download started.
-    if (action.tool === RUNTIMES_TOOL && resume.state === 'succeeded' && readImage.waitingIn(conversationId)) {
+    if (readerCardDecided(readImage, action, resume) === 'wait') {
       void readImage.whenReady(conversationId).then(async (ready) => {
         if (ready && await this.continueWithStamp({ conversationId, agentId: agent.id, text: READER_READY_TURN, stamp: READER_READY_STAMP })) return;
         this.#enqueue(conversationId, async () => { await this.#run({ agent, conversationId, runId: randomUUID(), text: '', files: [], resume, approval: { tool: action.tool } }); });

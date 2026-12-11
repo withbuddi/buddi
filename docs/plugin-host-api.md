@@ -324,16 +324,20 @@ engines, say from a fallback to its own model once that model is in place.
 Core calls `read({ bytes, mime, filename? }, buddi)` when an image the owner
 attached goes to a model that takes none: the provider's row says so, the
 host said the model has no `vision` (Ollama), or the model turned an image
-down before (both kept per account and model). Never for a tool's picture.
+down in the last seven days (both kept per account and model; saving or
+testing the account clears a refusal). Never for a tool's picture.
 `buddi` is the plugin's host bound to the conversation and agent that asked,
 so a model card raised in `read` lands in that chat. It answers `{ text, engine? }`
 (markdown, empty when nothing was found; `engine` when another engine than
 the reader's own read this image), `{ pending: sentence }` while it
 waits on the owner (the model is told the reader is being set up), or `{
 refused: sentence }`; a throw is a failure. Core keeps text per image by its
-sha256, `engine` and `revision`, never a failure or a pending answer, and
-gives up after 30 seconds; with no answer the image goes the way it would
-have without a reader. The model reads the text capped at 12,000 characters
+sha256, `engine` and `revision` (in `core.image_texts`, so a restart does not
+read again), never a failure or a pending answer. It gives up on one read after
+30 seconds and on a request's reads after 60 seconds together; a reader that
+throws or uses its whole 30 seconds is not asked again for three minutes. With
+no text the image goes with its caption alone when the describer made one,
+else the way it would have without a reader. The model reads the text capped at 12,000 characters
 and fenced as file content, not the owner's words, after a line saying it is
 OCR of a photo or scan with possible misreads, to quote numbers exactly as
 read, say when one is unclear, and never reconstruct or compute one; the
